@@ -18,9 +18,10 @@ interface Props {
   onClose: () => void;
   onDismiss: (id: UpdateNotice["id"], action: NoticeAction) => void;
   onInstall: (notice: UpdateNotice) => void;
+  device: boolean;
 }
 
-export function NoticesPanel({ anchorEl, drawerWidth, status, onClose, onDismiss, onInstall }: Props) {
+export function NoticesPanel({ anchorEl, drawerWidth, status, onClose, onDismiss, onInstall, device }: Props) {
   const navigate = useNavigate();
   const openCatalogs = () => { onClose(); navigate("/admin#catalogs"); };
   const panelLeft = drawerWidth + 8;
@@ -43,14 +44,18 @@ export function NoticesPanel({ anchorEl, drawerWidth, status, onClose, onDismiss
           {index > 0 && <Divider />}
           <Box sx={{ px: 2.25, py: "14px", pb: 2, borderLeft: notice.id === "app" ? "3px solid" : 0, borderLeftColor: notice.id === "app" ? (theme) => theme.palette.mode === "light" ? "#f6ead9" : "#3a3024" : undefined }}>
             <Typography sx={{ fontSize: 14.5, fontWeight: 600 }}>{noticeTitle(notice)}</Typography>
-            <Typography color="text.secondary" sx={{ fontSize: 13, mt: 0.5 }}>{noticeDescription(notice)}</Typography>
-            {notice.id === "app" && <AppNoticeBody notice={notice} installKind={status!.install_kind} onInstall={() => onInstall(notice)} onDismiss={onDismiss} />}
+            {device && notice.id === "app" ? (
+              <Typography color="text.secondary" sx={{ fontSize: 13, mt: 0.5 }}>A new version is available. Install it on the computer running NightCrate.</Typography>
+            ) : (
+              <Typography color="text.secondary" sx={{ fontSize: 13, mt: 0.5 }}>{noticeDescription(notice)}</Typography>
+            )}
+            {notice.id === "app" && !device && <AppNoticeBody notice={notice} installKind={status!.install_kind} onInstall={() => onInstall(notice)} onDismiss={onDismiss} />}
             {notice.id !== "app" && (
               <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap", mt: 1.25 }}>
                 <Button variant="outlined" size="small" onClick={openCatalogs}>Open Catalogs</Button>
-                {notice.id === "openngc"
+                {!device && (notice.id === "openngc"
                   ? <Button size="small" sx={{ color: "text.secondary" }} onClick={() => onDismiss(notice.id, "skip")}>Skip this release</Button>
-                  : <Button size="small" sx={{ color: "text.secondary" }} onClick={() => onDismiss(notice.id, "remind")}>Remind me in 6 months</Button>}
+                  : <Button size="small" sx={{ color: "text.secondary" }} onClick={() => onDismiss(notice.id, "remind")}>Remind me in 6 months</Button>)}
               </Box>
             )}
           </Box>

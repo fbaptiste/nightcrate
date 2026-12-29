@@ -108,6 +108,12 @@ jobs:
           awk '/^deb / { sub(/^deb /, "deb-src "); print }' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/nightcrate-src.list
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2 xvfb
+          # The runner image can lag Ubuntu's updates. The AppImage must bundle
+          # versions whose source Ubuntu still publishes (the notices ship it),
+          # with their security fixes: gstreamer's 2026-11-18 update removed the
+          # image's version from the archive and failed the build.
+          sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+            -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
           if ! apt-get indextargets --format '$(IDENTIFIER)' | grep -qx Sources; then
             echo 'Ubuntu source-package indexes are unavailable' >&2
             exit 1

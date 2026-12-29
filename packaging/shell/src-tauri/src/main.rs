@@ -3,6 +3,7 @@
 mod backend;
 mod links;
 mod location;
+mod restart;
 mod selftest;
 mod update;
 
@@ -52,6 +53,7 @@ fn capability_spec(port: u16, selftest: bool) -> (String, Vec<&'static str>) {
         // call this; it only sets the page's own zoom.
         "core:webview:allow-set-webview-zoom",
         "allow-install-update",
+        "allow-restart-app",
         // "Use My Location" on macOS (`location.rs`).
         "allow-current-location",
     ];
@@ -359,6 +361,7 @@ fn main() {
         selftest::selftest_report,
         open_log_folder,
         update::install_update,
+        restart::restart_app,
         location::current_location
     ]);
     #[cfg(nightcrate_test_auto_install)]
@@ -366,6 +369,7 @@ fn main() {
         selftest::selftest_report,
         open_log_folder,
         update::install_update,
+        restart::restart_app,
         location::current_location,
         test_auto_install_enabled
     ]);
@@ -479,6 +483,7 @@ mod tests {
                 "core:event:allow-unlisten",
                 "core:webview:allow-set-webview-zoom",
                 "allow-install-update",
+                "allow-restart-app",
                 "allow-current-location"
             ]
         );
@@ -490,6 +495,7 @@ mod tests {
                 "core:event:allow-unlisten",
                 "core:webview:allow-set-webview-zoom",
                 "allow-install-update",
+                "allow-restart-app",
                 "allow-current-location",
                 "allow-selftest-report"
             ]

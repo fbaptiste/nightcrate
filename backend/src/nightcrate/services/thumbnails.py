@@ -39,6 +39,7 @@ import aiosqlite
 from astropy.wcs import WCS
 
 from nightcrate.core.tasks import cancellation_safe_connection, drain_task_map
+from nightcrate.db.session import create_workspace_task, lease_workspace, workspace_identity
 from nightcrate.services import hips_tiles, image_cache
 
 logger = logging.getLogger("nightcrate.thumbnails")
@@ -199,6 +200,12 @@ class ThumbnailResult:
 
 
 @dataclass(frozen=True, slots=True)
+class ReconcileResult:
+    rehydrated: int
+    orphans_removed: int
+
+
+@dataclass(frozen=True, slots=True)
 class ChecklistRender:
     """Canonical, quantised description of a checklist survey render."""
 
@@ -322,8 +329,13 @@ class ThumbnailKey:
 # Dedupe in-flight fetches keyed on the full ThumbnailKey. Concurrent
 # polls for the same thumbnail wait on the same task rather than
 # enqueuing duplicates.
-_in_flight: dict[ThumbnailKey, asyncio.Task] = {}
-_failure_backoff: dict[ThumbnailKey, float] = {}
+_ThumbnailMemoryKey = tuple[str | None, ThumbnailKey]
+_in_flight: dict[_ThumbnailMemoryKey, asyncio.Task] = {}
+_failure_backoff: dict[_ThumbnailMemoryKey, float] = {}
+
+
+def _memory_key(key: ThumbnailKey) -> _ThumbnailMemoryKey:
+    return (workspace_identity(), key)
 
 
 async def drain_background_fetches() -> None:
@@ -336,12 +348,13 @@ def _clock() -> float:
 
 
 def _failure_backoff_active(key: ThumbnailKey) -> bool:
-    deadline = _failure_backoff.get(key)
+    memory_key = _memory_key(key)
+    deadline = _failure_backoff.get(memory_key)
     if deadline is None:
         return False
     if deadline > _clock():
         return True
-    _failure_backoff.pop(key, None)
+    _failure_backoff.pop(memory_key, None)
     return False
 
 
@@ -567,8 +580,9 @@ async def _delete_cache_row(conn: aiosqlite.Connection, row_id: int) -> None:
 
 async def _evict_lru(conn: aiosqlite.Connection, max_bytes: int) -> int:
     """Evict against the budget shared with sky cells."""
+    del max_bytes
     async with image_cache.lock:
-        return await image_cache.evict_lru_locked(conn, max_bytes)
+        return await image_cache.evict_lru_locked(conn)
 
 
 async def _insert_cache_row(
@@ -641,13 +655,13 @@ async def _record_fetch_failure(
                 await conn.rollback()
             except Exception:  # noqa: BLE001 — recovery is best effort
                 logger.debug("[thumbnails] rollback after failure sentinel failed", exc_info=True)
-            _failure_backoff[key] = _clock() + _FETCH_ERROR_BACKOFF.total_seconds()
+            _failure_backoff[_memory_key(key)] = _clock() + _FETCH_ERROR_BACKOFF.total_seconds()
             logger.exception(
                 "[thumbnails] could not persist failure sentinel for dso=%s; using memory backoff",
                 key.dso_id,
             )
         else:
-            _failure_backoff.pop(key, None)
+            _failure_backoff.pop(_memory_key(key), None)
 
 
 async def _fetch_and_store(
@@ -668,7 +682,8 @@ async def _fetch_and_store(
     short-circuit.
     """
     render_generation = image_cache.generation()
-    async with _fetch_gate.slot(key):
+    memory_key = _memory_key(key)
+    async with _fetch_gate.slot(memory_key):
         try:
             if key.variant == "checklist":
                 if key.checklist is None:
@@ -696,7 +711,12 @@ async def _fetch_and_store(
                 return
             try:
                 temporary.write_bytes(rendered.jpeg)
+                try:
+                    previous_size = path.stat().st_size
+                except OSError:
+                    previous_size = None
                 os.replace(temporary, path)
+                image_cache.note_file_written(path, previous_size)
             finally:
                 temporary.unlink(missing_ok=True)
             await _insert_cache_row(
@@ -706,7 +726,7 @@ async def _fetch_and_store(
                 source="dss2_color",
                 bytes_size=len(rendered.jpeg),
             )
-            await image_cache.evict_lru_locked(conn, max_cache_bytes)
+            await image_cache.evict_lru_locked(conn)
     except Exception as exc:  # noqa: BLE001 — persist failure and enforce backoff
         logger.warning("[thumbnails] dso=%s persistence failed: %s", key.dso_id, exc)
         await _record_fetch_failure(
@@ -717,7 +737,7 @@ async def _fetch_and_store(
             expected_generation=render_generation,
         )
         return
-    _failure_backoff.pop(key, None)
+    _failure_backoff.pop(memory_key, None)
 
 
 async def _background_wrapper(
@@ -734,22 +754,24 @@ async def _background_wrapper(
     FastAPI's ``BackgroundTasks`` runs after the response — the original
     request's connection context is already closed, so we open our own.
     """
-    try:
-        async with cancellation_safe_connection(conn_factory) as conn:
-            conn.row_factory = aiosqlite.Row
-            await _fetch_and_store(
-                conn,
-                key,
-                ra_deg=ra_deg,
-                dec_deg=dec_deg,
-                extent_deg=extent_deg,
-                max_cache_bytes=max_cache_bytes,
-            )
-    except Exception:  # noqa: BLE001 — background task mustn't crash the server
-        logger.exception("[thumbnails] background fetch crashed for dso=%s", key.dso_id)
-    finally:
-        if _in_flight.get(key) is asyncio.current_task():
-            _in_flight.pop(key, None)
+    with lease_workspace(workspace_identity()):
+        try:
+            async with cancellation_safe_connection(conn_factory) as conn:
+                conn.row_factory = aiosqlite.Row
+                await _fetch_and_store(
+                    conn,
+                    key,
+                    ra_deg=ra_deg,
+                    dec_deg=dec_deg,
+                    extent_deg=extent_deg,
+                    max_cache_bytes=max_cache_bytes,
+                )
+        except Exception:  # noqa: BLE001 — background task mustn't crash the server
+            logger.exception("[thumbnails] background fetch crashed for dso=%s", key.dso_id)
+        finally:
+            memory_key = _memory_key(key)
+            if _in_flight.get(memory_key) is asyncio.current_task():
+                _in_flight.pop(memory_key, None)
 
 
 # ── Public API ───────────────────────────────────────────────────────────────
@@ -798,6 +820,7 @@ async def get_thumbnail(
         fov_major_deg=fov_major_deg,
         fov_minor_deg=fov_minor_deg,
     )
+    memory_key = _memory_key(key)
     effective_ra = key.checklist.ra_e4 / 10_000 if key.checklist is not None else ra_deg
     effective_dec = key.checklist.dec_e4 / 10_000 if key.checklist is not None else dec_deg
     logger.debug(
@@ -818,8 +841,12 @@ async def get_thumbnail(
             if path is None:
                 raise FileNotFoundError
             body = path.read_bytes()
+            try:
+                os.utime(path)
+            except OSError:
+                pass
             await _touch_last_access(conn, row["id"])
-            _failure_backoff.pop(key, None)
+            _failure_backoff.pop(memory_key, None)
             logger.debug("[thumb] hit dso=%d variant=%s bytes=%d", dso_id, variant, len(body))
             return ThumbnailResult(body=body, content_type="image/jpeg", status="hit")
         except FileNotFoundError:
@@ -845,7 +872,7 @@ async def get_thumbnail(
         return ThumbnailResult(body=b"", content_type="image/png", status="error")
 
     # Miss: schedule the background fetch (dedup via in-flight map).
-    task = _in_flight.get(key)
+    task = _in_flight.get(memory_key)
     if task is None:
         extent_deg = compute_angular_extent_deg(
             variant,
@@ -864,8 +891,8 @@ async def get_thumbnail(
             extent_deg,
         )
         gate = _fetch_gate
-        gate_entry = gate.schedule(key)
-        task = asyncio.create_task(
+        gate_entry = gate.schedule(memory_key)
+        task = create_workspace_task(
             _background_wrapper(
                 conn_factory,
                 key,
@@ -875,10 +902,10 @@ async def get_thumbnail(
                 max_cache_bytes=max_cache_bytes,
             )
         )
-        _in_flight[key] = task
+        _in_flight[memory_key] = task
         task.add_done_callback(lambda _task, owner=gate, entry=gate_entry: owner.abandon(entry))
     else:
-        _fetch_gate.touch(key)
+        _fetch_gate.touch(memory_key)
         logger.debug(
             "[thumb] miss dso=%d variant=%s — fetch already in flight",
             dso_id,
@@ -906,6 +933,10 @@ async def get_thumbnail(
                     if path is None:
                         raise FileNotFoundError
                     body = path.read_bytes()
+                    try:
+                        os.utime(path)
+                    except OSError:
+                        pass
                     await _touch_last_access(conn, row["id"])
                     logger.debug(
                         "[thumb] long-poll hit dso=%d variant=%s bytes=%d",
@@ -952,7 +983,7 @@ def reset_failure_backoff() -> None:
     _failure_backoff.clear()
 
 
-async def rehydrate_from_disk(conn: aiosqlite.Connection) -> int:
+async def _rehydrate_locked(conn: aiosqlite.Connection) -> int:
     """Re-index on-disk thumbnail files that are missing from ``thumbnail_cache``.
 
     Runs on app startup before the orphan sweep so a user who wipes
@@ -974,112 +1005,111 @@ async def rehydrate_from_disk(conn: aiosqlite.Connection) -> int:
 
     Returns the number of rows inserted.
     """
-    async with image_cache.lock:
-        d = thumb_dir(create=False)
-        if not d.is_dir():
-            return 0
+    d = thumb_dir(create=False)
+    if not d.is_dir():
+        return 0
 
-        cursor = await conn.execute(
-            "SELECT id, ra_deg, dec_deg FROM dso "
-            "WHERE active = 1 AND ra_deg IS NOT NULL AND dec_deg IS NOT NULL"
+    cursor = await conn.execute(
+        "SELECT id, ra_deg, dec_deg FROM dso "
+        "WHERE active = 1 AND ra_deg IS NOT NULL AND dec_deg IS NOT NULL"
+    )
+    coord_to_id: dict[tuple[int, int], int] = {}
+    for row in await cursor.fetchall():
+        coord = (round(row["ra_deg"] * 10000), round(row["dec_deg"] * 10000))
+        coord_to_id.setdefault(coord, int(row["id"]))
+
+    inserted = 0
+    changed = False
+    for entry in d.iterdir():
+        if not entry.is_file() or entry.suffix != ".jpg":
+            continue
+        if image_cache.resolve_path(entry.name, "thumbnail") is None:
+            continue
+        match = _THUMB_FILENAME_RE.match(entry.name)
+        if match is None or match.group("variant") == "fov_simulator":
+            continue
+        dso_id = coord_to_id.get((int(match.group("ra")), int(match.group("dec"))))
+        if dso_id is None:
+            continue
+        size_bytes = entry.stat().st_size
+        if size_bytes < 100:
+            continue
+        variant = match.group("variant")
+        width = int(match.group("width"))
+        height = int(match.group("height"))
+        fmaj = (
+            int(match.group("fmaj"))
+            if variant != "checklist" and match.group("fmaj") is not None
+            else None
         )
-        coord_to_id: dict[tuple[int, int], int] = {}
-        for row in await cursor.fetchall():
-            coord = (round(row["ra_deg"] * 10000), round(row["dec_deg"] * 10000))
-            coord_to_id.setdefault(coord, int(row["id"]))
-
-        inserted = 0
-        changed = False
-        for entry in d.iterdir():
-            if not entry.is_file() or entry.suffix != ".jpg":
-                continue
-            if image_cache.resolve_path(entry.name, "thumbnail") is None:
-                continue
-            match = _THUMB_FILENAME_RE.match(entry.name)
-            if match is None or match.group("variant") == "fov_simulator":
-                continue
-            dso_id = coord_to_id.get((int(match.group("ra")), int(match.group("dec"))))
-            if dso_id is None:
-                continue
-            size_bytes = entry.stat().st_size
-            if size_bytes < 100:
-                continue
-            variant = match.group("variant")
-            width = int(match.group("width"))
-            height = int(match.group("height"))
-            fmaj = (
-                int(match.group("fmaj"))
-                if variant != "checklist" and match.group("fmaj") is not None
-                else None
-            )
-            fmin = (
-                int(match.group("fmin"))
-                if variant != "checklist" and match.group("fmin") is not None
-                else None
-            )
-            descriptor = ChecklistRender.from_file_name(entry.name)
-            if variant == "checklist" and descriptor is None:
-                continue
-            render_key = descriptor.render_key if descriptor is not None else None
-            cursor = await conn.execute(
-                """
-                SELECT id, file_path, bytes FROM thumbnail_cache
-                WHERE dso_id = ? AND variant = ? AND width = ? AND height = ?
-                  AND COALESCE(fov_major_deg_x1000, -1) = ?
-                  AND COALESCE(fov_minor_deg_x1000, -1) = ?
-                  AND center_ra_deg_x1000 IS NULL
-                  AND center_dec_deg_x1000 IS NULL
-                  AND COALESCE(render_key, '') = ?
-                """,
-                (
-                    dso_id,
-                    variant,
-                    width,
-                    height,
-                    _coalesce_fov(fmaj),
-                    _coalesce_fov(fmin),
-                    render_key or "",
-                ),
-            )
-            existing = await cursor.fetchone()
-            if existing is not None:
-                if existing["file_path"] != entry.name or int(existing["bytes"]) != size_bytes:
-                    await conn.execute(
-                        "UPDATE thumbnail_cache SET file_path = ?, bytes = ? WHERE id = ?",
-                        (entry.name, size_bytes, existing["id"]),
-                    )
-                    changed = True
-                continue
-            await conn.execute(
-                """
-                INSERT INTO thumbnail_cache (
-                    dso_id, variant, width, height,
-                    fov_major_deg_x1000, fov_minor_deg_x1000,
-                    render_key, file_path, source, bytes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'dss2_color', ?)
-                """,
-                (
-                    dso_id,
-                    variant,
-                    width,
-                    height,
-                    fmaj,
-                    fmin,
-                    render_key,
-                    entry.name,
-                    size_bytes,
-                ),
-            )
-            inserted += 1
-            changed = True
-        if changed:
-            await conn.commit()
-        if inserted:
-            logger.info("[thumb] rehydrated %d on-disk file(s) into the cache index", inserted)
-        return inserted
+        fmin = (
+            int(match.group("fmin"))
+            if variant != "checklist" and match.group("fmin") is not None
+            else None
+        )
+        descriptor = ChecklistRender.from_file_name(entry.name)
+        if variant == "checklist" and descriptor is None:
+            continue
+        render_key = descriptor.render_key if descriptor is not None else None
+        cursor = await conn.execute(
+            """
+            SELECT id, file_path, bytes FROM thumbnail_cache
+            WHERE dso_id = ? AND variant = ? AND width = ? AND height = ?
+              AND COALESCE(fov_major_deg_x1000, -1) = ?
+              AND COALESCE(fov_minor_deg_x1000, -1) = ?
+              AND center_ra_deg_x1000 IS NULL
+              AND center_dec_deg_x1000 IS NULL
+              AND COALESCE(render_key, '') = ?
+            """,
+            (
+                dso_id,
+                variant,
+                width,
+                height,
+                _coalesce_fov(fmaj),
+                _coalesce_fov(fmin),
+                render_key or "",
+            ),
+        )
+        existing = await cursor.fetchone()
+        if existing is not None:
+            if existing["file_path"] != entry.name or int(existing["bytes"]) != size_bytes:
+                await conn.execute(
+                    "UPDATE thumbnail_cache SET file_path = ?, bytes = ? WHERE id = ?",
+                    (entry.name, size_bytes, existing["id"]),
+                )
+                changed = True
+            continue
+        await conn.execute(
+            """
+            INSERT INTO thumbnail_cache (
+                dso_id, variant, width, height,
+                fov_major_deg_x1000, fov_minor_deg_x1000,
+                render_key, file_path, source, bytes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'dss2_color', ?)
+            """,
+            (
+                dso_id,
+                variant,
+                width,
+                height,
+                fmaj,
+                fmin,
+                render_key,
+                entry.name,
+                size_bytes,
+            ),
+        )
+        inserted += 1
+        changed = True
+    if changed:
+        await conn.commit()
+    if inserted:
+        logger.info("[thumb] rehydrated %d on-disk file(s) into the cache index", inserted)
+    return inserted
 
 
-async def sync_orphan_files(conn: aiosqlite.Connection) -> int:
+async def _sync_orphans_locked(conn: aiosqlite.Connection) -> int:
     """Delete on-disk thumbnail files not referenced by ``thumbnail_cache``.
 
     Called on app startup AFTER ``rehydrate_from_disk``, so any file
@@ -1090,50 +1120,61 @@ async def sync_orphan_files(conn: aiosqlite.Connection) -> int:
 
     Returns the count of files removed.
     """
+    d = thumb_dir(create=False)
+    if not d.is_dir():
+        return 0
+
+    removed = 0
+    for entry in d.iterdir():
+        if not entry.is_file():
+            continue
+        if image_cache.resolve_path(entry.name, "thumbnail") is None:
+            continue
+        if entry.name.startswith(".") and entry.suffix == ".tmp":
+            try:
+                size = entry.stat().st_size
+                entry.unlink()
+            except OSError:
+                continue
+            image_cache.note_file_removed(size)
+            removed += 1
+            continue
+        match = _THUMB_FILENAME_RE.match(entry.name)
+        if match is None or match.group("variant") != "fov_simulator":
+            continue
+        try:
+            size = entry.stat().st_size
+            entry.unlink()
+        except OSError:
+            continue
+        image_cache.note_file_removed(size)
+        removed += 1
+    if removed:
+        logger.info("[thumbnails] startup sweep removed %d orphan file(s)", removed)
+    return removed
+
+
+async def rehydrate_from_disk(conn: aiosqlite.Connection) -> int:
     async with image_cache.lock:
-        d = thumb_dir(create=False)
-        if not d.is_dir():
-            return 0
+        return await _rehydrate_locked(conn)
 
-        cursor = await conn.execute("SELECT file_path FROM thumbnail_cache")
-        known = {
-            path.name
-            for row in await cursor.fetchall()
-            if (path := image_cache.resolve_path(str(row["file_path"]), "thumbnail")) is not None
-        }
 
-        removed = 0
-        for entry in d.iterdir():
-            if not entry.is_file():
-                continue
-            if image_cache.resolve_path(entry.name, "thumbnail") is None:
-                continue
-            if entry.name.startswith(".") and entry.suffix == ".tmp":
-                entry.unlink(missing_ok=True)
-                removed += 1
-                continue
-            if entry.suffix != ".jpg":
-                continue
-            if not (
-                _THUMB_FILENAME_RE.match(entry.name) or _LEGACY_THUMB_FILENAME_RE.match(entry.name)
-            ):
-                continue
-            if entry.name not in known:
-                entry.unlink(missing_ok=True)
-                removed += 1
-        if removed:
-            logger.info("[thumbnails] startup sweep removed %d orphan file(s)", removed)
-        return removed
+async def sync_orphan_files(conn: aiosqlite.Connection) -> int:
+    async with image_cache.lock:
+        return await _sync_orphans_locked(conn)
+
+
+async def reconcile(conn: aiosqlite.Connection) -> ReconcileResult:
+    """Rebuild the index and sweep retired files under one cache lock."""
+    async with image_cache.lock:
+        rehydrated = await _rehydrate_locked(conn)
+        removed = await _sync_orphans_locked(conn)
+        image_cache.rebuild_physical_total()
+        return ReconcileResult(rehydrated=rehydrated, orphans_removed=removed)
 
 
 async def cache_stats(conn: aiosqlite.Connection, *, max_bytes: int) -> dict[str, int]:
     """Return cache-usage metrics for the Settings page."""
-    cursor = await conn.execute(
-        "SELECT COUNT(*) AS cnt, COALESCE(SUM(bytes), 0) AS total FROM thumbnail_cache"
-    )
-    row = await cursor.fetchone()
-    return {
-        "total_bytes": int(row["total"]) if row else 0,
-        "row_count": int(row["cnt"]) if row else 0,
-        "max_bytes": max_bytes,
-    }
+    del conn
+    count, total = image_cache.physical_stats("thumbnail")
+    return {"total_bytes": total, "row_count": count, "max_bytes": max_bytes}

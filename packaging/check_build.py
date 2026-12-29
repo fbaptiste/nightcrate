@@ -32,6 +32,21 @@ def check_build(build_dir: Path) -> list[str]:
     )
     frozen_migrations = build_dir / "lib" / "nightcrate" / "db" / "migrations"
 
+    if sys.platform.startswith("linux"):
+        forbidden_raw_dirs = {"rawpy", "exiv2", "rawpy.libs", "exiv2.libs"}
+        for directory in sorted(
+            (
+                item
+                for item in build_dir.rglob("*")
+                if item.is_dir() and item.name in forbidden_raw_dirs
+            ),
+            key=lambda item: item.as_posix(),
+        ):
+            failures.append(
+                "Linux installer must leave rawpy and exiv2 out "
+                f"(Fred, 2026-11-22): {directory.relative_to(build_dir)}"
+            )
+
     if not executable.is_file():
         failures.append(f"missing backend executable: {executable}")
     if not frozen_migrations.is_dir():
@@ -49,9 +64,7 @@ def check_build(build_dir: Path) -> list[str]:
             failures.append("missing libmlx.dylib")
         for dylib in dylibs:
             if not (dylib.parent / "mlx.metallib").is_file():
-                failures.append(
-                    f"mlx.metallib is not beside {dylib.relative_to(build_dir)}"
-                )
+                failures.append(f"mlx.metallib is not beside {dylib.relative_to(build_dir)}")
 
     if executable.is_file():
         result = subprocess.run(
@@ -68,6 +81,20 @@ def check_build(build_dir: Path) -> list[str]:
             failures.append(
                 f"backend version mismatch: expected {expected!r}, got {actual!r} "
                 f"(exit {result.returncode})"
+            )
+        # LAN mode's libraries (cryptography's compiled part, segno, psutil)
+        # must load inside the frozen app on every system (v0.56.0).
+        lan = subprocess.run(
+            [str(executable), "--lan-selftest"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if lan.returncode != 0 or "LAN_SELFTEST_OK" not in lan.stdout:
+            failures.append(
+                f"LAN self-test failed (exit {lan.returncode}): "
+                f"{(lan.stdout + lan.stderr).strip()[-500:]}"
             )
     return failures
 

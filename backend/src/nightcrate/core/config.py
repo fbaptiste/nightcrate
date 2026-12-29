@@ -8,8 +8,10 @@ as JSON text so composite types round-trip cleanly.
 import json
 import logging
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import aiosqlite
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from pydantic_core import PydanticCustomError
 
@@ -299,6 +301,16 @@ async def get_settings() -> Settings:
         cursor = await conn.execute("SELECT key, value_json FROM settings")
         rows = await cursor.fetchall()
 
+    settings, _dropped = settings_from_rows(_decode_rows(rows))
+    return settings
+
+
+async def read_settings_at(db_path: Path) -> Settings:
+    """Load settings from an explicit database path, ignoring request pins."""
+    async with aiosqlite.connect(db_path) as conn:
+        conn.row_factory = aiosqlite.Row
+        cursor = await conn.execute("SELECT key, value_json FROM settings")
+        rows = await cursor.fetchall()
     settings, _dropped = settings_from_rows(_decode_rows(rows))
     return settings
 

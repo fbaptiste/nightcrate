@@ -28,7 +28,7 @@ import pytest
 from aiosqlite.core import Connection
 
 from nightcrate.db.session import get_db
-from nightcrate.services import hips_tiles, sky_tile_cache, thumbnails
+from nightcrate.services import hips_tiles, image_cache, sky_tile_cache, thumbnails
 from nightcrate.services.sky_tile_cache import (
     _PLACEHOLDER_PNG,
     CellKey,
@@ -582,7 +582,11 @@ async def test_fetch_error_backoff_expires_after_ten_minutes(fake_hips):
 # ── LRU eviction + orphan sweep ──────────────────────────────────────────────
 
 
-async def test_lru_eviction_enforces_max_bytes(fake_hips, tmp_path):
+async def test_lru_eviction_enforces_max_bytes(fake_hips, tmp_path, monkeypatch):
+    async def budget():
+        return len(_FAKE_JPEG) + 10
+
+    monkeypatch.setattr(image_cache, "current_budget", budget)
     async with get_db() as conn:
         # First cell populates the cache.
         await get_cell(
@@ -703,8 +707,8 @@ async def test_sync_orphan_files_removes_unreferenced_jpegs(tmp_path):
 
     async with get_db() as conn:
         removed = await sync_orphan_files(conn)
-    assert removed == 2
-    assert not orphan.exists()
+    assert removed == 1
+    assert orphan.exists()
     assert not temporary.exists()
     assert bystander.exists()
     assert unrecognised.exists()

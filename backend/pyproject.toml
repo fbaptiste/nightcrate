@@ -1,6 +1,6 @@
 [project]
 name = "nightcrate"
-version = "0.55.0"
+version = "0.56.0"
 description = "Astrophotography session cataloging and analysis"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.14"
@@ -34,6 +34,9 @@ dependencies = [
     # working with raw files off (services/raw_support.py).
     "rawpy>=0.28,<0.29; platform_system != 'Darwin' or platform_machine == 'arm64'",
     "exiv2>=0.19.2,<0.20; platform_system != 'Darwin' or platform_release >= '23'",
+    "cryptography>=50,<51",
+    "segno>=1.6,<1.7",
+    "psutil>=7.2,<8",
 ]
 
 [project.scripts]

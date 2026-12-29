@@ -13,6 +13,7 @@ from nightcrate.core.config import (
     update_settings,
     update_settings_partial,
 )
+from nightcrate.services import image_cache
 
 router = APIRouter(prefix="/api/settings", tags=["Settings"])
 
@@ -31,6 +32,7 @@ async def read_settings() -> Settings:
 @router.put("", response_model=Settings)
 async def write_settings(payload: Settings) -> Settings:
     saved = await update_settings(payload)
+    image_cache.budget_changed()
     set_gpu_enabled(saved.gpu_acceleration)
     return saved
 
@@ -43,6 +45,7 @@ async def patch_settings(patch: dict[str, Any] = Body(...)) -> Settings:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if "gpu_acceleration" in patch:
         set_gpu_enabled(saved.gpu_acceleration)
+    image_cache.budget_changed()
     return saved
 
 

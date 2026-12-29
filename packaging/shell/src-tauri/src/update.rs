@@ -1,3 +1,4 @@
+use crate::restart::LifecycleGuard;
 use crate::{restart_backend, BackendSlot};
 use serde::Serialize;
 use serde_json::Value;
@@ -9,8 +10,6 @@ use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
-
-static INSTALLING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -43,24 +42,6 @@ struct InstallProgress {
     downloaded: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     total: Option<u64>,
-}
-
-#[derive(Debug)]
-struct InstallGuard;
-
-impl InstallGuard {
-    fn acquire() -> Result<Self, InstallError> {
-        INSTALLING
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| Self)
-            .map_err(|_| failure(InstallStage::Busy, "An update is already being installed."))
-    }
-}
-
-impl Drop for InstallGuard {
-    fn drop(&mut self) {
-        INSTALLING.store(false, Ordering::Release);
-    }
 }
 
 fn failure(stage: InstallStage, message: impl Into<String>) -> InstallError {
@@ -204,7 +185,12 @@ fn endpoint_builder(app: &AppHandle) -> Result<tauri_plugin_updater::UpdaterBuil
         .map_err(|error| failure(InstallStage::Download, error.to_string()))
 }
 
-fn api_request(port: u16, method: &str, route: &str, token: &str) -> Result<(), String> {
+pub(crate) fn api_request(
+    port: u16,
+    method: &str,
+    route: &str,
+    token: &str,
+) -> Result<(), String> {
     if !token
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
@@ -246,7 +232,7 @@ fn api_request(port: u16, method: &str, route: &str, token: &str) -> Result<(), 
     }
 }
 
-fn release(port: u16, token: &str) {
+pub(crate) fn release(port: u16, token: &str) {
     let _ = api_request(port, "DELETE", "/api/app/install-reservation", token);
 }
 
@@ -324,7 +310,8 @@ pub async fn install_update(
         .as_ref()
         .and_then(|backend| backend.port())
         .ok_or_else(|| failure(InstallStage::Busy, "The NightCrate backend is unavailable."))?;
-    let _guard = InstallGuard::acquire()?;
+    let _guard = LifecycleGuard::acquire()
+        .map_err(|_| failure(InstallStage::Busy, "An update or restart is already in progress."))?;
 
     let result = install_inner(&app, port, &expected_version, &token).await;
     if should_release_reservation(true, result.is_err()) {
@@ -465,15 +452,6 @@ mod tests {
         assert!(!allowed_test_url("http://192.168.1.20/latest.json"));
         assert!(!allowed_test_url("file:///tmp/latest.json"));
         assert!(!allowed_test_url("not a URL"));
-    }
-
-    #[test]
-    fn single_install_guard_rejects_a_second_install_and_resets() {
-        let first = InstallGuard::acquire().unwrap();
-        let second = InstallGuard::acquire().unwrap_err();
-        assert!(matches!(second.stage, InstallStage::Busy));
-        drop(first);
-        assert!(InstallGuard::acquire().is_ok());
     }
 
     #[test]

@@ -116,6 +116,11 @@ instructions to restore removed features.
 - Resolve plain, archive, and PixInsight virtual paths through `path_resolver`.
   New path-to-pixel callers use `pixel_loader`; it raises domain errors and is
   worker-safe. Two older resolved-source dispatchers remain to be consolidated.
+- Request code reaches the workspace only through `get_db()`, `get_db_path()`,
+  `get_settings()`, `workspace_key()` and `get_projects_root()`, which the
+  per-request pin governs (v0.56.0). Never read `config.json` for the active
+  workspace in request code. In-memory state keyed by database IDs is also
+  keyed by `workspace_identity()`.
 - Disk caches that outlive a database use stable content/sky identities, never
   database IDs. Rehydrate their index before sweeping orphans.
 - Read `app_config.APP_DIR` at call time; never copy it at import. Tests

@@ -29,6 +29,27 @@ from tests.shard_selection import ShardItem, parse_shard, select_shard
 
 
 @pytest.fixture(autouse=True)
+def _reset_workspace_change_state():
+    """Keep process-wide workspace guards and leases isolated per test."""
+    from nightcrate.api import admin, ingest
+    from nightcrate.core import runtime
+    from nightcrate.db import session
+
+    def reset() -> None:
+        ingest._last_analyze_batch_end = None
+        runtime.admitted_work = 0
+        session._workspace_leases.clear()
+        if admin._DATABASE_CHANGE_LOCK.locked():
+            admin._DATABASE_CHANGE_LOCK.release()
+
+    reset()
+    try:
+        yield
+    finally:
+        reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_vizier_mirror_health():
     """Keep process-local VizieR mirror health isolated between tests."""
     from nightcrate.catalog_loader import vizier

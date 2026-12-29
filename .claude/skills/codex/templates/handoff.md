@@ -19,9 +19,9 @@ From: Claude. To: Codex (implementation profile). Phase <n> of <m>.
 - **Stop conditions:** stop and report if <contradiction with the plan, needed
   dependency, schema change not in the plan, scope expansion>.
 
-**Never:** stage, commit, push, create branches or PRs; add unplanned
-dependencies; edit existing migrations; edit agent instructions, skills, or
-private notes; touch real user data.
+**Never:** stage, commit, push, create branches or PRs; spawn sub-agents;
+add unplanned dependencies; edit existing migrations; edit agent instructions,
+skills, or private notes; touch real user data.
 
 **Self-check, then report:**
 1. Files changed, created, or deleted.

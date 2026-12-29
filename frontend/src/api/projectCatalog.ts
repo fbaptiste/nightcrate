@@ -517,7 +517,7 @@ export function catalogThumbnailUrl(
   projectId: number,
   frameId: number,
 ): string {
-  return `/api/projects/${projectId}/catalog/frames/${frameId}/thumbnail`;
+  return withWorkspaceId(`/api/projects/${projectId}/catalog/frames/${frameId}/thumbnail`);
 }
 
 /** URL of a processed/master image's cached thumbnail. */
@@ -525,5 +525,6 @@ export function masterThumbnailUrl(
   projectId: number,
   masterId: number,
 ): string {
-  return `/api/projects/${projectId}/catalog/masters/${masterId}/thumbnail`;
+  return withWorkspaceId(`/api/projects/${projectId}/catalog/masters/${masterId}/thumbnail`);
 }
+import { withWorkspaceId } from "@/lib/workspaceIdentity";

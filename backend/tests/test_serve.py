@@ -21,10 +21,15 @@ from nightcrate.core import runtime
 from nightcrate.serve import (
     EXIT_DEADLINE,
     EXIT_NO_FRONTEND,
+    LAN_GRACEFUL_SHUTDOWN_S,
+    LAN_SHELL_DEADLINE_S,
+    LOCAL_GRACEFUL_SHUTDOWN_S,
+    LOCAL_SHELL_DEADLINE_S,
     choose_port,
     configure_production,
     main,
 )
+from nightcrate.serve_lan import EXTRA_GRACEFUL_SHUTDOWN_S
 
 
 def _frontend(tmp_path):
@@ -78,6 +83,14 @@ def test_deadline_exits_even_if_terminate_raises():
     assert result.returncode == EXIT_DEADLINE
 
 
+@pytest.mark.parametrize("lan_enabled", [False, True])
+def test_graceful_shutdown_fits_shell_deadline_with_margin(lan_enabled):
+    graceful = LAN_GRACEFUL_SHUTDOWN_S if lan_enabled else LOCAL_GRACEFUL_SHUTDOWN_S
+    deadline = LAN_SHELL_DEADLINE_S if lan_enabled else LOCAL_SHELL_DEADLINE_S
+    extras = EXTRA_GRACEFUL_SHUTDOWN_S if lan_enabled else 0
+    assert extras + graceful + 1 <= deadline
+
+
 class _Output:
     def __init__(self, process):
         self.process = process
@@ -91,7 +104,8 @@ class _Output:
                 self.lines.append(line)
                 self.queue.put(line)
 
-        threading.Thread(target=read, daemon=True).start()
+        self.thread = threading.Thread(target=read, daemon=True)
+        self.thread.start()
 
     def wait_for(self, prefix, timeout=25):
         deadline = time.monotonic() + timeout
@@ -143,6 +157,12 @@ def _cleanup(process):
     if process.poll() is None:
         process.kill()
     process.wait(timeout=5)
+
+
+def _assert_no_python_abort(process, output):
+    output.thread.join(timeout=3)
+    assert process.returncode != -signal.SIGABRT
+    assert not any("Fatal Python error" in line for line in output.lines)
 
 
 @pytest.mark.anyio
@@ -270,6 +290,7 @@ def test_ready_only_when_accepting_and_shell_eof_exits(tmp_path):
             assert response.status == 200
         _close_stdin(process)
         assert process.wait(timeout=15) == 0
+        _assert_no_python_abort(process, output)
     finally:
         _cleanup(process)
 
@@ -288,6 +309,7 @@ def test_shell_eof_during_startup_hits_deadline(tmp_path):
         output.wait_for("NIGHTCRATE_ALIVE", timeout=20)
         _close_stdin(process)
         assert process.wait(timeout=20) == 6
+        _assert_no_python_abort(process, output)
     finally:
         _cleanup(process)
 
@@ -310,6 +332,7 @@ def test_heartbeat_until_ready(tmp_path):
         assert "NIGHTCRATE_ALIVE" not in output.lines[ready_index + 1 :]
         _close_stdin(process)
         assert process.wait(timeout=15) == 0
+        _assert_no_python_abort(process, output)
     finally:
         _cleanup(process)
 
@@ -327,6 +350,7 @@ def test_port_fallback_without_flag(tmp_path):
         assert base < ready["port"] <= base + 10
         _close_stdin(process)
         assert process.wait(timeout=15) == 0
+        _assert_no_python_abort(process, output)
     finally:
         occupied.close()
         _cleanup(process)
@@ -367,6 +391,7 @@ def test_shell_eof_kills_busy_workers(tmp_path):
         output.wait_for("NIGHTCRATE_ALIVE", timeout=8)
         _close_stdin(process)
         assert process.wait(timeout=20) == 6
+        _assert_no_python_abort(process, output)
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and any(_pid_exists(pid) for pid in pids):
             time.sleep(0.05)
@@ -421,7 +446,7 @@ def test_shell_gone_with_default_sigpipe_still_stops_workers(tmp_path):
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE,
         text=True,
         env=env,
         process_group=0,
@@ -445,6 +470,9 @@ def test_shell_gone_with_default_sigpipe_still_stops_workers(tmp_path):
         _close_stdin(process)
 
         assert process.wait(timeout=20) == 0
+        assert process.returncode != -signal.SIGABRT
+        assert process.stderr is not None
+        assert "Fatal Python error" not in process.stderr.read()
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and _process_group_members(process.pid):
             time.sleep(0.05)
@@ -453,3 +481,16 @@ def test_shell_gone_with_default_sigpipe_still_stops_workers(tmp_path):
         _cleanup(process)
         for pid in _process_group_members(process.pid):
             os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_shell_sigint_does_not_abort(tmp_path):
+    frontend = _frontend(tmp_path)
+    process, output = _spawn(tmp_path, frontend, port=0)
+    try:
+        output.wait_for("NIGHTCRATE_READY ")
+        process.send_signal(signal.SIGINT)
+        process.wait(timeout=15)
+        _assert_no_python_abort(process, output)
+    finally:
+        _cleanup(process)

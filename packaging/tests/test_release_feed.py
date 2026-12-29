@@ -33,9 +33,11 @@ def test_only_macos_feed_entry_carries_configured_minimum() -> None:
     assert "min_os" not in windows
 
 
-def test_frozen_backend_explicitly_includes_raw_runtime_packages() -> None:
+def test_frozen_backend_raw_runtime_packages_are_platform_specific() -> None:
     root = Path(__file__).parents[2]
     freeze_source = (root / "packaging/freeze.py").read_text(encoding="utf-8")
 
-    assert '"rawpy",' in freeze_source
-    assert '"exiv2",' in freeze_source
+    assert 'raw_packages = ["rawpy", "exiv2"]' in freeze_source
+    assert 'linux_without_raw = sys.platform.startswith("linux")' in freeze_source
+    assert "([] if linux_without_raw else raw_packages)" in freeze_source
+    assert "(raw_packages if linux_without_raw else [])" in freeze_source

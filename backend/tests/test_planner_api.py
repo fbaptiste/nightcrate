@@ -1352,7 +1352,7 @@ async def test_thumbnail_cache_clear_endpoint_covers_both_image_caches(
 ):
     tile_dir = tmp_path / "sky_tiles"
     tile_dir.mkdir()
-    tile = tile_dir / "tile.jpg"
+    tile = tile_dir / "CDS_P_DSS2_color_n8_p1_narrow_25_512x512_0_0.jpg"
     tile.write_bytes(b"tile")
     async with get_db() as conn:
         await conn.execute(
@@ -1362,7 +1362,8 @@ async def test_thumbnail_cache_clear_endpoint_covers_both_image_caches(
                  cell_size_deg_x100, cell_width_px, cell_height_px,
                  cell_i, cell_j, file_path, source, bytes)
             VALUES ('CDS/P/DSS2/color', 8, 1, 'narrow', 25, 512, 512,
-                    0, 0, 'tile.jpg', 'dss2_color', 4)
+                    0, 0, 'CDS_P_DSS2_color_n8_p1_narrow_25_512x512_0_0.jpg',
+                    'dss2_color', 4)
             """
         )
         await conn.commit()

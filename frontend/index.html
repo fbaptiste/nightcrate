@@ -7,10 +7,29 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300..700;1,9..40,300..700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+    <style>
+      @media (prefers-color-scheme: dark) {
+        #startup-frame { background: #1a1c20 !important; color: #e2e0dd !important; }
+        #startup-sidebar { background: #16181c !important; }
+        #startup-message { color: #8e8c88 !important; }
+      }
+      @media (max-width: 599px) {
+        #startup-sidebar { display: none !important; }
+      }
+    </style>
     <title>NightCrate</title>
   </head>
-  <body>
-    <div id="root"></div>
+  <body style="margin: 0">
+    <div id="root">
+      <div id="startup-frame" style="display: flex; min-height: 100vh; background: #f5f4f2; color: #2c2c2c; font-family: 'DM Sans', sans-serif">
+        <aside id="startup-sidebar" style="box-sizing: border-box; width: 220px; flex: 0 0 220px; padding: 48px 16px; background: #eeecea; font-size: 20px; font-weight: 600">
+          NightCrate
+        </aside>
+        <main style="box-sizing: border-box; flex: 1; padding: 30px 36px">
+          <div id="startup-message" style="color: #6b6b6b; font-size: 14px">NightCrate is starting…</div>
+        </main>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

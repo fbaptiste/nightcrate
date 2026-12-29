@@ -23,11 +23,16 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from nightcrate.core import child_processes, runtime
 from nightcrate.core.app_config import set_app_dir
 from nightcrate.core.instance_lock import InstanceLockHeld, acquire_instance_lock
+from nightcrate.services.lan.runtime import DOOR_SCOPE_KEY
 
 EXIT_LOCK_HELD = 3
 EXIT_NO_PORT = 4
 EXIT_NO_FRONTEND = 5
 EXIT_DEADLINE = 6
+LOCAL_GRACEFUL_SHUTDOWN_S = 10
+LAN_GRACEFUL_SHUTDOWN_S = 9
+LOCAL_SHELL_DEADLINE_S = 11
+LAN_SHELL_DEADLINE_S = 14
 
 
 def _deadline_exit() -> None:
@@ -62,6 +67,9 @@ class _ExactHostMiddleware:
         self.allowed = {f"127.0.0.1:{port}".encode(), f"localhost:{port}".encode()}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get(DOOR_SCOPE_KEY) == "lan":
+            await self.app(scope, receive, send)
+            return
         if scope["type"] in ("http", "websocket"):
             host = next((value for key, value in scope["headers"] if key == b"host"), b"")
             if host not in self.allowed:
@@ -116,7 +124,27 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="store_true")
     parser.add_argument("--test-manifest-url")
     parser.add_argument("--test-releases-url")
+    parser.add_argument("--lan-selftest", action="store_true")
     return parser
+
+
+def _lan_selftest() -> None:
+    import tempfile
+    from datetime import UTC, datetime
+
+    import segno
+    from cryptography import x509
+
+    from nightcrate.services.lan.addresses import current_names
+    from nightcrate.services.lan.certs import load_or_create_authority
+
+    with tempfile.TemporaryDirectory(prefix="nightcrate-lan-selftest-") as name:
+        authority = load_or_create_authority(Path(name), "selftest", datetime.now(UTC))
+        cert = x509.load_pem_x509_certificate(authority.cert_pem)
+        cert.extensions.get_extension_for_class(x509.NameConstraints)
+        segno.make("http://192.168.1.2:8791").svg_inline()
+        current_names()
+    print("LAN_SELFTEST_OK")
 
 
 def _ignore_sigpipe() -> None:
@@ -150,6 +178,9 @@ def main(argv: list[str] | None = None) -> int:
     _ignore_sigpipe()
     runtime.production = True
     args = _parser().parse_args(argv)
+    if args.lan_selftest:
+        _lan_selftest()
+        return 0
     if args.shell:
         runtime.install_kind = "installed"
     if args.app_dir is not None:
@@ -210,15 +241,26 @@ def main(argv: list[str] | None = None) -> int:
 
     # Import only after runtime.production is set, so main omits development CORS.
     from nightcrate.main import app
+    from nightcrate.serve_lan import CoordinatedServer, prepare_lan
+    from nightcrate.services.lan import runtime as lan_runtime
 
     configure_production(app, frontend_dir, port)
+    lan_runtime.available = True
+    doors = prepare_lan(app, runtime.utcnow())
     config = uvicorn.Config(
         app,
         host="127.0.0.1",
         port=port,
-        timeout_graceful_shutdown=10,
+        timeout_graceful_shutdown=(
+            LAN_GRACEFUL_SHUTDOWN_S if doors is not None else LOCAL_GRACEFUL_SHUTDOWN_S
+        ),
     )
-    server = uvicorn.Server(config)
+    server = CoordinatedServer(config)
+    if doors is not None:
+        server.lan_doors = doors
+        server.extras = [
+            (extra, [sock]) for extra, sock in zip(doors.servers, doors.sockets, strict=True)
+        ]
     deadline: threading.Timer | None = None
     ready = threading.Event()
 
@@ -226,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
     stop_heartbeat = runtime.start_heartbeat()
 
     def report_ready() -> None:
-        while not server.started and not server.should_exit:
+        while not (server.started and server.extras_ready) and not server.should_exit:
             time.sleep(0.01)
         if not server.started:
             return
@@ -236,16 +278,25 @@ def main(argv: list[str] | None = None) -> int:
         if args.open_browser:
             webbrowser.open(f"http://127.0.0.1:{port}")
 
-    threading.Thread(target=report_ready, name="nightcrate-ready", daemon=True).start()
+    ready_thread = threading.Thread(target=report_ready, name="nightcrate-ready", daemon=True)
+    ready_thread.start()
 
     def watch_stdin() -> None:
         nonlocal deadline
-        sys.stdin.buffer.read()
+        try:
+            fd = sys.stdin.fileno()
+            while os.read(fd, 65536):
+                pass
+        except OSError:
+            pass
         # Stdin closes when the shell stops the backend or has itself died;
         # either way nobody reads the output pipe any more.
         _detach_output()
         server.should_exit = True
-        deadline = threading.Timer(10, _deadline_exit)
+        deadline = threading.Timer(
+            LAN_SHELL_DEADLINE_S if doors is not None else LOCAL_SHELL_DEADLINE_S,
+            _deadline_exit,
+        )
         deadline.daemon = True
         deadline.start()
 
@@ -257,6 +308,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     finally:
         stop_heartbeat()
+        ready_thread.join(timeout=0.5)
         if deadline is not None:
             deadline.cancel()
         child_processes.begin_shutdown()

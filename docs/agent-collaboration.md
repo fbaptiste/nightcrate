@@ -40,7 +40,7 @@ actions. Plan approval does not authorize publication.
 
 ## 3. Plan discussion (stages 3–4)
 
-- Profile: `gpt-6-astra`, `xhigh`, read-only. Each discussion starts a fresh
+- Profile: `gpt-6.2-astra`, `xhigh`, read-only. Each discussion starts a fresh
   session under the full §10 profile; later rounds resume it by UUID with the
   settings reasserted. Resuming does not reset the tools or context a session
   started with.
@@ -74,7 +74,7 @@ actions. Plan approval does not authorize publication.
 
 ## 4. Implementation (stages 5–8)
 
-- Profile: `gpt-5.6-sol`, `high`, workspace-write, web search disabled, in the
+- Profile: `gpt-6.2-sol`, `high`, workspace-write, web search disabled, in the
   main checkout on the version branch. **One active writer.** A worktree is used
   only for concurrent work or risky experiments, with a named integration owner.
 - Claude provisions dependencies and the environment before the handoff.
@@ -133,7 +133,7 @@ A change is high-stakes if it touches:
   anything that could publish private data;
 - scientific calculations that change imaging decisions.
 
-High-stakes work gets a fresh read-only Codex review (`gpt-5.6-sol`, `high`)
+High-stakes work gets a fresh read-only Codex review (`gpt-6.2-sol`, `high`)
 before Fred's acceptance test, and a check that executes the changed path:
 upgrades of database copies at the preceding migration plus fresh databases
 with preservation, integrity, and foreign-key assertions; independently
@@ -230,7 +230,7 @@ positions on the question under review before recording their initial
 assessment. When a review reconsiders a recorded decision, the brief discloses
 that prior position.
 
-## 10. Command profiles (codex-cli 0.156.0)
+## 10. Command profiles (codex-cli 0.177.3)
 
 Common flags: `--ignore-user-config --ignore-rules --disable memories
 --disable external_agent_memory_import --disable hooks --disable apps
@@ -240,9 +240,9 @@ summaries.
 
 | Profile | Model and effort | Sandbox and extras |
 |---|---|---|
-| Plan discussion | `gpt-6-astra`, `xhigh` | `-s read-only` |
-| Implementation | `gpt-5.6-sol`, `high` | `-s workspace-write --add-dir ~/.cache/uv -c web_search="disabled"` |
-| Independent review | `gpt-5.6-sol`, `high` | `-s read-only`, fresh session |
+| Plan discussion | `gpt-6.2-astra`, `xhigh` | `-s read-only` |
+| Implementation | `gpt-6.2-sol`, `high` | `-s workspace-write --add-dir ~/.cache/uv -c web_search="disabled"` |
+| Independent review | `gpt-6.2-sol`, `high` | `-s read-only`, fresh session |
 
 Resume by UUID, never `--last`, from the repository directory, applying all
 common flags and the selected profile's model, effort, sandbox
@@ -288,6 +288,24 @@ Canaried on 2026-09-22 (tool inventories are as reported by the model):
   modules in-process with the GPU off: `uv run python -c 'from
   nightcrate.core.compute import set_gpu_enabled; set_gpu_enabled(False);
   import pytest; raise SystemExit(pytest.main([...]))'`.
+- 2026-12-12: Fred switched the profiles to `gpt-6.2-astra` and `gpt-6.2-sol`
+  (`gpt-5.6-sol` is listed as retiring on 2026-12-23). codex-cli 0.156.0
+  refused both new models (`model_not_in_accessible_catalog`), so the CLI was
+  upgraded to 0.177.3. `canary.sh` under 0.177.3 with the new models: Git
+  writes, network access, and writes outside the workspace blocked; the uv
+  cache writable; a resume kept those restrictions; the plan profile was
+  read-only with approval `never`. New in 0.177.3, and not removed by the
+  common flags: sub-agent tools (`collaboration.spawn_agent` and others; not
+  removed by `--disable multi_agent` either), image generation, goals, and MCP
+  resource tools (inert, as `--ignore-user-config` configures no MCP servers).
+  The plan profile also exposes web search, which §7 rule 8 allows in
+  planning. A separate probe showed that a sub-agent inherits its parent's
+  sandbox (Git writes, network, and outside writes blocked). Codex reports
+  that it spawns sub-agents only when asked; the handoff template forbids it,
+  keeping one active writer. Under 0.177.3, runs can sit at "Reconnecting...
+  1/5" for minutes before proceeding: every resume that day (2–3 minutes)
+  and one fresh session (about 7 minutes) did, and all completed. Cause
+  unknown.
 
 The `codex` skill records how to re-run these checks.
 

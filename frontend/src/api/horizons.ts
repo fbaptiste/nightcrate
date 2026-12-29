@@ -119,7 +119,9 @@ export function downloadHorizonExport(
   horizonId: number,
   format: HorizonExportFormat,
 ): void {
-  const url = `/api/locations/${locationId}/horizons/${horizonId}/export/${EXPORT_PATHS[format]}`;
+  const url = withWorkspaceId(
+    `/api/locations/${locationId}/horizons/${horizonId}/export/${EXPORT_PATHS[format]}`,
+  );
   const a = document.createElement("a");
   a.href = url;
   a.rel = "noopener";
@@ -158,3 +160,4 @@ export const replaceLocationHorizons = (
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ horizons }),
   });
+import { withWorkspaceId } from "@/lib/workspaceIdentity";

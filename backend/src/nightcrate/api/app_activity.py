@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import time
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Literal
@@ -19,7 +20,15 @@ from nightcrate.services.star_catalog import fetch as star_fetch
 router = APIRouter(prefix="/api/app", tags=["Updates"])
 LEASE_SECONDS = 120
 
-ActivityKind = Literal["scan", "frame_analysis", "plate_solve", "catalog", "star_catalog"]
+ActivityKind = Literal[
+    "scan",
+    "frame_analysis",
+    "plate_solve",
+    "catalog",
+    "star_catalog",
+    "other",
+    "workspace_change",
+]
 
 
 class RunningActivity(BaseModel):
@@ -70,7 +79,11 @@ def running_kinds() -> list[tuple[ActivityKind, object | None]]:
     running: list[tuple[ActivityKind, object | None]] = []
     if ingest._INGEST_LOCK.locked():
         running.append(("scan", ingest._active_ingest_project_id))
-    if ingest._ANALYZE_LOCK.locked():
+    analyze_recent = (
+        ingest._last_analyze_batch_end is not None
+        and time.monotonic() - ingest._last_analyze_batch_end < ingest.ANALYZE_GRACE_S
+    )
+    if ingest._ANALYZE_LOCK.locked() or analyze_recent:
         running.append(("frame_analysis", None))
     if solve_operations.active_operation() is not None:
         running.append(("plate_solve", None))

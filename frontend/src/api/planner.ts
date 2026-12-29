@@ -570,5 +570,6 @@ export function thumbnailUrl(
   if (opts.renderKey) q.set("render_key", opts.renderKey);
   const activity = getActivity();
   if (activity) q.set("_activity", activity);
-  return `/api/planner/thumbnails/${dsoId}?${q.toString()}`;
+  return withWorkspaceId(`/api/planner/thumbnails/${dsoId}?${q.toString()}`);
 }
+import { withWorkspaceId } from "@/lib/workspaceIdentity";

@@ -38,9 +38,11 @@ import CatalogsAdminSection from "@/components/dso/CatalogsAdminSection";
 import CachesAdminSection from "@/components/admin/CachesAdminSection";
 import StarCatalogAdminSection from "@/components/admin/StarCatalogAdminSection";
 import { UpdatesAdminSection } from "@/components/admin/UpdatesAdminSection";
+import { LanAdminSection } from "@/components/admin/LanAdminSection";
 import BackToPlateSolve from "@/components/common/BackToPlateSolve";
 import { useLocation } from "react-router-dom";
 import { WorkspaceProblemDialog } from "@/components/workspace/WorkspaceProblemScreen";
+import { useDeviceRole } from "@/lib/deviceRole";
 
 function formatBytes(bytes: number | null): string {
   if (bytes === null) return "unknown";
@@ -465,6 +467,7 @@ function DatabaseSection({ status, onMutate }: DatabaseSectionProps) {
 
 export function AdminPage() {
   const location = useLocation();
+  const deviceRole = useDeviceRole();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reseeding, setReseeding] = useState(false);
   const [reseedResult, setReseedResult] = useState<ReseedResult | null>(null);
@@ -495,11 +498,36 @@ export function AdminPage() {
       await action();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        const detail = err.detail as { problem?: WorkspaceProblem };
+        const detail = err.detail as {
+          code?: string;
+          problem?: WorkspaceProblem;
+          running?: Array<{ label?: string }>;
+        };
         if (detail?.problem) {
           setWorkspaceProblem(detail.problem);
           return;
         }
+        if (detail?.code === "work_running") {
+          const labels = (detail.running ?? [])
+            .map((item) => item.label)
+            .filter((label): label is string => Boolean(label));
+          const joined =
+            labels.length < 2
+              ? labels[0] ?? "Work"
+              : labels.length === 2
+                ? `${labels[0]} and ${labels[1]}`
+                : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
+          const verb = labels.length <= 1 ? "is" : "are";
+          setErrorMsg(
+            `Can't switch workspaces yet: ${joined} ${verb} running. ` +
+              "Wait for it to finish, or cancel it, then try again.",
+          );
+          return;
+        }
+      }
+      if (err instanceof ApiError && typeof err.detail === "string" && err.detail) {
+        setErrorMsg(err.detail);
+        return;
       }
       setErrorMsg(err instanceof Error ? err.message : "Operation failed.");
     }
@@ -549,6 +577,8 @@ export function AdminPage() {
       </Paper>
 
       <UpdatesAdminSection />
+
+      {deviceRole === "host" && <LanAdminSection />}
 
       <Typography variant="h6" sx={{ mb: 1 }}>
         Workspace Management
