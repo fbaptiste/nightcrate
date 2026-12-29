@@ -193,7 +193,7 @@ async def test_watch_addresses_accepts_new_host_when_save_fails(monkeypatch):
         load_cert_chain=lambda cert, key: loaded.append((cert, key))
     )
     monkeypatch.setattr(
-        "nightcrate.serve_lan.save_settings",
+        "nightcrate.services.lan.store.save_settings",
         lambda _settings: (_ for _ in ()).throw(OSError("disk full")),
     )
     sleeps = 0
@@ -211,6 +211,84 @@ async def test_watch_addresses_accepts_new_host_when_save_fails(monkeypatch):
     assert loaded
     assert runtime.names == changed
     assert b"new-mac.local:8790" in runtime.allowed_https_hosts()
+
+
+def _fails(*_args):
+    raise OSError("network interfaces changed")
+
+
+def test_unsaved_address_note_does_not_stop_startup(monkeypatch):
+    save_settings(LanSettings(enabled=True))
+    monkeypatch.setattr("nightcrate.serve_lan.current_names", lambda: NAMES)
+    monkeypatch.setattr("nightcrate.serve_lan.bind_lan_socket", lambda _port: _Socket())
+    assert prepare_lan(FastAPI(), NOW) is not None
+    changed = NetworkNames(("my-mac.local",), (ipaddress.ip_address("192.168.1.35"),))
+    monkeypatch.setattr("nightcrate.serve_lan.current_names", lambda: changed)
+    monkeypatch.setattr("nightcrate.services.lan.store.save_settings", _fails)
+
+    doors = prepare_lan(FastAPI(), NOW)
+
+    assert doors is not None and len(doors.servers) == 2
+    assert runtime.names == changed
+
+
+def test_address_listing_failure_keeps_doors_closed(monkeypatch):
+    save_settings(LanSettings(enabled=True))
+    monkeypatch.setattr("nightcrate.serve_lan.current_names", _fails)
+    assert prepare_lan(FastAPI(), NOW) is None
+    assert "network addresses" in runtime.door_problems["addresses"]
+
+
+@pytest.mark.anyio
+async def test_watch_addresses_survives_a_listing_failure(monkeypatch):
+    save_settings(LanSettings(enabled=True))
+    monkeypatch.setattr("nightcrate.serve_lan.current_names", lambda: NAMES)
+    monkeypatch.setattr("nightcrate.serve_lan.bind_lan_socket", lambda _port: _Socket())
+    doors = prepare_lan(FastAPI(), NOW)
+    assert doors is not None
+    changed = NetworkNames(("my-mac.local",), (ipaddress.ip_address("192.168.1.35"),))
+    results = iter([OSError("interface went away"), changed])
+
+    def names():
+        result = next(results)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    monkeypatch.setattr("nightcrate.serve_lan.current_names", names)
+    sleeps = 0
+
+    async def two_iterations(_interval):
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps > 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr("nightcrate.serve_lan.asyncio.sleep", two_iterations)
+    with pytest.raises(asyncio.CancelledError):
+        await watch_addresses(doors, interval_s=0)
+
+    assert runtime.names == changed
+
+
+@pytest.mark.anyio
+async def test_shutdown_completes_after_the_watcher_failed(monkeypatch):
+    server = CoordinatedServer(uvicorn.Config(FastAPI()))
+    drained = []
+
+    async def base_shutdown(_self, sockets=None):
+        drained.append(True)
+
+    async def broken():
+        raise RuntimeError("watcher bug")
+
+    monkeypatch.setattr(uvicorn.Server, "shutdown", base_shutdown)
+    server.watcher = asyncio.create_task(broken())
+    await asyncio.wait([server.watcher])
+
+    await server.shutdown()
+
+    assert drained == [True]
 
 
 @pytest.mark.anyio

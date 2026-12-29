@@ -2908,17 +2908,44 @@ the constraints and the traps found while building it.
     Authority Key Identifier, and so may strict devices. The sandboxed
     run skipped the handshake tests that would have shown it; run them
     outside the sandbox;
+  - **both start a day early** (`CLOCK_ALLOWANCE`), so a device whose clock
+    runs behind the computer's accepts a new one. The total lifetimes stay
+    at 10 years and 397 days;
+  - **common names are cut to 64 bytes,** the X.509 limit, which
+    `cryptography` enforces. Devices check the full names in the alternative
+    names, never this label;
+  - **a server certificate the current authority didn't sign is replaced,**
+    even when its names and dates are fine. Those are read from the
+    certificate itself, not from a separate record;
   - **an unreadable existing authority is never overwritten:** the doors
     stay closed, and Admin says so. Deleting `APP_DIR/lan/` starts over.
 - **Addresses:**
   - `services/lan/addresses.py`: interface addresses come from psutil,
     filtered to the permitted ranges; the primary one comes from a UDP
     `connect` (nothing sent);
+  - a computer name with non-ASCII characters is left out, since a
+    certificate can't hold it. Devices then use the number;
   - the QR code and Admin show the primary number first;
   - the setup page checks the `.local` name and uses it when it resolves;
   - `watch_addresses` re-issues the server certificate and calls
     `load_cert_chain` on uvicorn's live `config.ssl` within a minute of a
-    change, with no restart.
+    change, with no restart. One failed check never ends the watch, and a
+    failed watcher never blocks shutdown;
+  - recording a change only feeds Admin's notice, so a failed save never
+    keeps NightCrate or its doors from starting.
+- **Changing `devices.json` or `settings.json`** goes through the store's
+  `update_devices` and `update_settings`, never a load followed by a save:
+  - the plain loaders return an empty default when a file can't be read, and
+    saving that would erase every paired device. The update functions wait
+    out a brief lock, then raise (Admin says nothing was changed), and keep a
+    damaged file as `<name>.unreadable-*.json`;
+  - each holds a thread lock for the whole read, change and save, in one
+    worker call. An asyncio lock isn't enough: cancelling a request releases
+    it while the worker is still writing, which once let a forgotten device
+    come back.
+- **Failed requests are shown through `lib/errorText.ts`.** `ApiError.message`
+  is the raw response body, so showing it puts JSON on screen when the
+  server's detail is structured.
 - **The setup page detects iPads by `Macintosh` plus touch.** iPhone user
   agents contain "like Mac OS X", so `/Mac OS X/` with touch matched
   iPhones.

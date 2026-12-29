@@ -8,7 +8,6 @@ import logging
 import os
 import socket
 import ssl
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -28,10 +27,9 @@ from nightcrate.services.lan.certs import (
 )
 from nightcrate.services.lan.store import (
     AddressChange,
-    LanSettings,
     lan_dir,
     load_settings,
-    save_settings,
+    update_settings,
 )
 
 logger = logging.getLogger(__name__)
@@ -82,19 +80,24 @@ def _door_server(config: uvicorn.Config, door: str) -> uvicorn.Server:
 
 
 def _record_address_change(
-    settings: LanSettings,
     previous: NetworkNames | None,
     current: NetworkNames,
     now: datetime,
 ) -> None:
     if previous is None or previous.ips == current.ips:
         return
-    settings.last_address_change = AddressChange(
+    change = AddressChange(
         previous=[str(value) for value in previous.ips],
         current=[str(value) for value in current.ips],
         at=now,
     )
-    save_settings(settings)
+    try:
+        update_settings(
+            lambda settings: settings.model_copy(update={"last_address_change": change})
+        )
+    except OSError:
+        # Only Admin's notice depends on this, so the doors open regardless.
+        logger.warning("[lan] couldn't record the network address change", exc_info=True)
 
 
 def _current_names() -> NetworkNames:
@@ -114,7 +117,14 @@ def prepare_lan(app: ASGIApp, now: datetime) -> LanDoors | None:
     if not settings.enabled:
         return None
 
-    names = _current_names()
+    try:
+        names = _current_names()
+    except Exception as exc:
+        runtime.door_problems["addresses"] = (
+            f"NightCrate couldn't list this computer's network addresses: {exc}"
+        )
+        logger.exception("[lan] listing network addresses failed")
+        return None
     runtime.names = names
     computer = names.dns[0].removesuffix(".local") if names.dns else socket.gethostname()
     try:
@@ -130,7 +140,7 @@ def prepare_lan(app: ASGIApp, now: datetime) -> LanDoors | None:
         logger.exception("[lan] certificate preparation failed")
         return None
 
-    _record_address_change(settings, previous, names, now)
+    _record_address_change(previous, names, now)
     https_config = uvicorn.Config(
         DoorMarker(app),
         ssl_certfile=str(lan_dir() / "server.pem"),
@@ -170,11 +180,10 @@ def prepare_lan(app: ASGIApp, now: datetime) -> LanDoors | None:
 async def watch_addresses(doors: LanDoors, interval_s: float = 60.0) -> None:
     while True:
         await asyncio.sleep(interval_s)
-        names = _current_names()
-        if names == runtime.names:
-            continue
         try:
-            settings = await asyncio.to_thread(load_settings)
+            names = await asyncio.to_thread(_current_names)
+            if names == runtime.names:
+                continue
             authority = await asyncio.to_thread(
                 load_or_create_authority,
                 lan_dir(),
@@ -197,24 +206,16 @@ async def watch_addresses(doors: LanDoors, interval_s: float = 60.0) -> None:
             )
             old_names = runtime.names
             runtime.names = names
-            try:
-                await asyncio.to_thread(
-                    _record_address_change,
-                    settings,
-                    previous or old_names,
-                    names,
-                    core_runtime.utcnow(),
-                )
-            except OSError:
-                logger.warning(
-                    "[lan] couldn't record the network address change",
-                    exc_info=True,
-                )
+            await asyncio.to_thread(
+                _record_address_change,
+                previous or old_names,
+                names,
+                core_runtime.utcnow(),
+            )
             logger.info("[lan] network names changed; reloaded the server certificate")
-        except asyncio.CancelledError:
-            raise
-        except AuthorityUnreadable, OSError, ValueError:
-            logger.exception("[lan] couldn't reload the server certificate")
+        except Exception:
+            # One failed check must not end the watch; the next one tries again.
+            logger.exception("[lan] couldn't check the network addresses or renew the certificate")
 
 
 class CoordinatedServer(uvicorn.Server):
@@ -268,8 +269,8 @@ class CoordinatedServer(uvicorn.Server):
         runtime.doors_open = False
         if self.watcher is not None:
             self.watcher.cancel()
-            with suppress(asyncio.CancelledError):
-                await self.watcher
+            # A watcher that failed must not stop the servers from draining.
+            await asyncio.gather(self.watcher, return_exceptions=True)
             self.watcher = None
 
         self._stop_admission(self)

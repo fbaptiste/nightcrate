@@ -56,7 +56,10 @@ def local_name() -> str | None:
             label = socket.gethostname().split(".", 1)[0].strip()
     except OSError, subprocess.SubprocessError:
         return None
-    return f"{label.lower()}.local" if label else None
+    # A certificate can't hold a name with other characters; the addresses still work.
+    if not label or not label.isascii():
+        return None
+    return f"{label.lower()}.local"
 
 
 def _permitted(address: IPAddress) -> bool:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Literal
@@ -32,12 +33,12 @@ from nightcrate.services.lan.store import (
     LanSettings,
     load_devices,
     load_settings,
-    save_devices,
-    save_settings,
+    update_devices,
+    update_settings,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/lan", tags=["LAN"])
-devices_lock = asyncio.Lock()
 
 
 class DeviceRow(BaseModel):
@@ -102,19 +103,22 @@ class DeviceStatus(BaseModel):
 
 async def read_devices(now: datetime | None = None) -> DevicesFile:
     now = now or core_runtime.utcnow()
-    async with devices_lock:
-        return await asyncio.to_thread(load_devices, now)
+    return await asyncio.to_thread(load_devices, now)
 
 
 async def change_devices(
     change: Callable[[DevicesFile], DevicesFile], now: datetime | None = None
 ) -> DevicesFile:
     now = now or core_runtime.utcnow()
-    async with devices_lock:
-        devices = await asyncio.to_thread(load_devices, now)
-        changed = change(devices)
-        await asyncio.to_thread(save_devices, changed)
-        return changed
+    try:
+        return await asyncio.to_thread(update_devices, change, now)
+    except OSError as exc:
+        logger.exception("[lan] couldn't update the paired devices")
+        raise HTTPException(
+            status_code=503,
+            detail="NightCrate couldn't update its list of paired devices. "
+            "Nothing was changed. Try again in a moment.",
+        ) from exc
 
 
 async def lookup_device(cookie: str | None, now: datetime | None = None) -> DeviceLookup:
@@ -128,27 +132,38 @@ async def lookup_and_touch(
     touch: bool = True,
 ) -> tuple[DeviceLookup, bool]:
     now = now or core_runtime.utcnow()
-    async with devices_lock:
-        devices = await asyncio.to_thread(load_devices, now)
-        found = lookup(devices, cookie)
-        if (
-            not touch
-            or found.state != "paired"
-            or found.device is None
-            or now - found.device.last_used_at < timedelta(hours=1)
-        ):
-            return found, False
-        updated_device = found.device.model_copy(update={"last_used_at": now})
-        updated = devices.model_copy(
-            update={
-                "devices": [
-                    updated_device if item.id == updated_device.id else item
-                    for item in devices.devices
-                ]
-            }
+
+    def due(found: DeviceLookup) -> bool:
+        return (
+            found.state == "paired"
+            and found.device is not None
+            and now - found.device.last_used_at >= timedelta(hours=1)
         )
-        await asyncio.to_thread(save_devices, updated)
-        return DeviceLookup("paired", updated_device), True
+
+    found = lookup(await read_devices(now), cookie)
+    if not touch or not due(found):
+        return found, False
+
+    recorded = False
+
+    def record_use(devices: DevicesFile) -> DevicesFile:
+        # Another request may have recorded it, or the device been forgotten.
+        nonlocal recorded
+        latest = lookup(devices, cookie)
+        if not due(latest) or latest.device is None:
+            return devices
+        recorded = True
+        used = latest.device.model_copy(update={"last_used_at": now})
+        return devices.model_copy(
+            update={"devices": [used if item.id == used.id else item for item in devices.devices]}
+        )
+
+    try:
+        updated = await asyncio.to_thread(update_devices, record_use, now)
+    except OSError:
+        logger.warning("[lan] couldn't record a device's last use", exc_info=True)
+        return found, False
+    return lookup(updated, cookie), recorded
 
 
 def _network_names() -> NetworkNames:
@@ -214,12 +229,23 @@ async def get_status() -> LanStatus:
 async def patch_settings(request: LanSettingsPatch) -> LanStatus:
     if not runtime.available:
         raise HTTPException(status_code=409, detail="LAN mode is unavailable in this run.")
-    settings = await asyncio.to_thread(load_settings)
     values = request.model_dump(exclude_none=True)
-    updated = settings.model_copy(update=values)
-    if updated.https_port == updated.setup_port:
-        raise HTTPException(status_code=422, detail="HTTPS and setup ports must be different.")
-    await asyncio.to_thread(save_settings, updated)
+
+    def change(settings: LanSettings) -> LanSettings:
+        updated = settings.model_copy(update=values)
+        if updated.https_port == updated.setup_port:
+            raise HTTPException(status_code=422, detail="HTTPS and setup ports must be different.")
+        return updated
+
+    try:
+        await asyncio.to_thread(update_settings, change)
+    except OSError as exc:
+        logger.exception("[lan] couldn't change the LAN settings")
+        raise HTTPException(
+            status_code=503,
+            detail="NightCrate couldn't save its LAN settings. "
+            "Nothing was changed. Try again in a moment.",
+        ) from exc
     return await _lan_status()
 
 
@@ -258,18 +284,22 @@ async def pair(request: Request, body: PairRequest) -> Response:
     device_id, secret = new_device_secret()
     now = core_runtime.utcnow()
     address = request.url.hostname or ""
-    await change_devices(
-        lambda devices: add_device(
-            devices,
-            id=device_id,
-            name=body.name,
-            address=address,
-            secret_sha256=hash_secret(secret),
-            now=now,
-            current=_network_names(),
-        ),
-        now,
-    )
+    try:
+        await change_devices(
+            lambda devices: add_device(
+                devices,
+                id=device_id,
+                name=body.name,
+                address=address,
+                secret_sha256=hash_secret(secret),
+                now=now,
+                current=_network_names(),
+            ),
+            now,
+        )
+    except HTTPException as exc:
+        # The code was used up, so trying it again can't work.
+        return JSONResponse(status_code=exc.status_code, content={"detail": {"code": "not_saved"}})
     response = JSONResponse({"name": body.name})
     response.set_cookie(
         "nightcrate_device",

@@ -312,6 +312,42 @@ Fred added Home opening at once and one workspace per request.
     - ruff, format and bandit clean; the frontend build and every `check:`
       script pass, lint at 76; `cargo test` 29 passed.
     - The CI test builds haven't run on the acceptance fixes.
+- [x] **Local review before publishing** (2026-12-29): ten findings, all
+  confirmed. Fred: "fix everything - no need to handle intel macs".
+  - **Fixed, with tests** (nine):
+    - a computer name of 30 or more characters, or with accented letters,
+      kept LAN mode from turning on;
+    - a device with a slow clock refused a new certificate;
+    - a certificate from a deleted authority stayed in use;
+    - a failed network check ended address watching and could break quitting;
+    - an unsaved note about a changed address kept NightCrate from starting;
+    - a brief read failure while pairing or forgetting erased the other
+      devices;
+    - creating a workspace during a scan, and LAN settings errors, showed raw
+      JSON;
+    - first-time setup from a paired device reported a failure after creating
+      the workspace.
+  - **A fresh Codex review of these fixes** (record `66`): four majors and
+    four minors. Six fixed, with tests:
+    - the address watcher could undo turning LAN mode off;
+    - a cancelled write could bring a forgotten device back;
+    - an interrupted certificate update could leave the wrong address in use;
+    - lifting a second finger ended the sidebar drag guard;
+    - malformed error labels;
+    - a failed pairing now asks for a new code, since the first is used up.
+
+    Two rejected after checking: writes outliving shutdown (`asyncio.run`
+    joins worker threads before the instance lock is released), and
+    certificate reloading on the event loop (0.3 ms).
+  - **Codex's recheck** (record `67`): all six resolved, both rejections
+    right. Two new minors, both fixed with tests: simultaneous requests each
+    recorded a device's hourly use, and a refused settings change moved a
+    damaged file.
+  - **Checks:** the full backend suite on the recheck's code, 4,869 passed
+    and 5 skipped. After the last two fixes, the LAN tests (95) pass; ruff,
+    format and bandit are clean; every `check:` script passes; lint at 76.
+  - **Not handled** (Fred's decision): `cryptography` has no Intel Mac build,
+    so installing from source there needs Rust and OpenSSL. README says so.
 **LAN mode.** Only these decisions exist so far:
 - Off by default. Admin's "Allow other devices on my network" switch needs
   a restart, offered with "Restart now".

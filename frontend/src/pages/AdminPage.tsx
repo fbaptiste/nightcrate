@@ -43,6 +43,7 @@ import BackToPlateSolve from "@/components/common/BackToPlateSolve";
 import { useLocation } from "react-router-dom";
 import { WorkspaceProblemDialog } from "@/components/workspace/WorkspaceProblemScreen";
 import { useDeviceRole } from "@/lib/deviceRole";
+import { errorText } from "@/lib/errorText";
 
 function formatBytes(bytes: number | null): string {
   if (bytes === null) return "unknown";
@@ -134,7 +135,7 @@ function CreateDbDialog({
         window.location.reload();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Operation failed.");
+      setError(errorText(err, "Operation failed."));
       setSubmitting(false);
     }
   };
@@ -498,38 +499,13 @@ export function AdminPage() {
       await action();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        const detail = err.detail as {
-          code?: string;
-          problem?: WorkspaceProblem;
-          running?: Array<{ label?: string }>;
-        };
+        const detail = err.detail as { problem?: WorkspaceProblem };
         if (detail?.problem) {
           setWorkspaceProblem(detail.problem);
           return;
         }
-        if (detail?.code === "work_running") {
-          const labels = (detail.running ?? [])
-            .map((item) => item.label)
-            .filter((label): label is string => Boolean(label));
-          const joined =
-            labels.length < 2
-              ? labels[0] ?? "Work"
-              : labels.length === 2
-                ? `${labels[0]} and ${labels[1]}`
-                : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
-          const verb = labels.length <= 1 ? "is" : "are";
-          setErrorMsg(
-            `Can't switch workspaces yet: ${joined} ${verb} running. ` +
-              "Wait for it to finish, or cancel it, then try again.",
-          );
-          return;
-        }
       }
-      if (err instanceof ApiError && typeof err.detail === "string" && err.detail) {
-        setErrorMsg(err.detail);
-        return;
-      }
-      setErrorMsg(err instanceof Error ? err.message : "Operation failed.");
+      setErrorMsg(errorText(err, "Operation failed."));
     }
   };
 

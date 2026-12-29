@@ -15,6 +15,7 @@ const ERROR_TEXT: Record<string, string> = {
   expired: "That code has expired. Press “New code” on the computer and type the new one.",
   too_many: "Too many tries with this code. Press “New code” on the computer.",
   closed: "Pairing isn't open. Press “Add a device” on the computer first.",
+  not_saved: "NightCrate couldn't save this device. Press “New code” on the computer and type the new one.",
   no_code: "Pairing isn't open. Press “Add a device” on the computer first.",
 };
 

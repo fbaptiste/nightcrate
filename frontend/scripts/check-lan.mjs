@@ -20,6 +20,7 @@ async function loadHelper(relativePath, outputName) {
 }
 
 const names = await loadHelper("src/lib/deviceName.ts", "deviceName.mjs");
+const { errorText } = await loadHelper("src/lib/errorText.ts", "errorText.mjs");
 const startup = await loadHelper("src/lib/startup.ts", "startup.mjs");
 
 assert.equal(names.suggestedDeviceName(
@@ -72,5 +73,27 @@ assert.equal(startup.startupView(unconfigured, host), "setup");
 assert.equal(startup.startupView(unconfigured, paired), "setup");
 assert.equal(startup.startupView(configured, host), "app");
 assert.equal(startup.startupView(configured, paired), "app");
+
+const failure = (detail, message = JSON.stringify({ detail })) => Object.assign(new Error(message), { detail });
+assert.equal(
+  errorText(failure({ code: "work_running", running: [{ label: "a scan" }] }), "x"),
+  "Can't switch workspaces yet: a scan is running. Wait for it to finish, or cancel it, then try again.",
+);
+assert.match(errorText(failure({ code: "work_running", running: [{ label: "a" }, { label: "b" }, { label: "c" }] }), "x"), /: a, b and c are running/);
+assert.match(errorText(failure({ code: "work_running", running: [{ kind: "other" }] }), "x"), /: Work is running/);
+for (const running of [[null], [{ label: {} }], [{ label: " " }], "odd", undefined]) {
+  assert.match(errorText(failure({ code: "work_running", running }), "x"), /: Work is running/);
+}
+assert.equal(errorText(failure([null, "odd", {}]), "Failed."), "Failed.");
+assert.equal(errorText(failure({ code: "host_only" }), "x"), "This can only be done on the computer running NightCrate.");
+assert.equal(
+  errorText(failure([{ loc: ["body", "https_port"], msg: "Input should be greater than or equal to 1024" }]), "x"),
+  "HTTPS port: Input should be greater than or equal to 1024",
+);
+assert.equal(errorText(failure([{ loc: ["body"], msg: "Value error, HTTPS and setup ports must be different" }]), "x"), "HTTPS and setup ports must be different");
+assert.equal(errorText(failure("Already exists."), "x"), "Already exists.");
+assert.equal(errorText(failure({ code: "unknown" }), "Failed."), "Failed.");
+assert.equal(errorText(new Error("Failed to fetch"), "x"), "Failed to fetch");
+assert.equal(errorText("odd", "Failed."), "Failed.");
 
 console.log("LAN helper checks passed.");

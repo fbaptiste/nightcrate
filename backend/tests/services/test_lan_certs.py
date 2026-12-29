@@ -319,6 +319,83 @@ def test_name_outside_constraints_rejected(tmp_path):
     )
 
 
+@pytest.mark.parametrize("name", ["a" * 29, "a" * 30, "a" * 63, "ü" * 40])
+def test_long_computer_name_fits_the_authority(tmp_path, name):
+    authority = load_or_create_authority(tmp_path, name, NOW)
+    cert = x509.load_pem_x509_certificate(authority.cert_pem)
+    common_name = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
+    assert common_name.startswith(f"NightCrate on {name[:14]}")
+    assert common_name.endswith(" (local network only)")
+    assert len(common_name.encode()) <= 64
+
+
+def test_longest_host_name_handshake(tmp_path):
+    authority = _authority(tmp_path)
+    name = "a" * 63 + ".local"
+    issued = issue_server_certificate(authority, NetworkNames((name,), NAMES.ips), NOW)
+    assert _handshake(tmp_path, authority.cert_pem, issued.cert_pem, issued.key_pem, name) == []
+
+
+def test_certificates_are_valid_for_a_device_with_a_slow_clock(tmp_path):
+    authority = _authority(tmp_path)
+    issued = issue_server_certificate(authority, NAMES, NOW)
+    for pem in (authority.cert_pem, issued.cert_pem):
+        cert = x509.load_pem_x509_certificate(pem)
+        assert cert.not_valid_before_utc == NOW - timedelta(days=1)
+    server = x509.load_pem_x509_certificate(issued.cert_pem)
+    assert issued.not_after == server.not_valid_after_utc == NOW + timedelta(days=396)
+
+
+def test_server_certificate_from_a_deleted_authority_is_reissued(tmp_path):
+    first, _ = load_or_issue_server(tmp_path, _authority(tmp_path), NAMES, NOW)
+    (tmp_path / "ca.pem").unlink()
+    (tmp_path / "ca-key.pem").unlink()
+    replacement = _authority(tmp_path)
+
+    issued, previous = load_or_issue_server(tmp_path, replacement, NAMES, NOW)
+
+    assert issued.cert_pem != first.cert_pem
+    assert previous is None
+    x509.load_pem_x509_certificate(issued.cert_pem).verify_directly_issued_by(
+        x509.load_pem_x509_certificate(replacement.cert_pem)
+    )
+    assert load_or_issue_server(tmp_path, replacement, NAMES, NOW)[0].cert_pem == issued.cert_pem
+
+
+def test_certificate_names_come_from_the_certificate(tmp_path):
+    authority = _authority(tmp_path)
+    other = NetworkNames(NAMES.dns, (ipaddress.ip_address("192.168.1.99"),))
+    load_or_issue_server(tmp_path, authority, other, NOW)
+    # An older build's record that disagrees with the certificate changes nothing.
+    (tmp_path / "server.json").write_text(
+        json.dumps(
+            {
+                "dns": list(NAMES.dns),
+                "ips": [str(value) for value in NAMES.ips],
+                "not_after": (NOW + timedelta(days=397)).isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    issued, previous = load_or_issue_server(tmp_path, authority, NAMES, NOW)
+
+    assert previous == other
+    cert = x509.load_pem_x509_certificate(issued.cert_pem)
+    covered = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert tuple(covered.get_values_for_type(x509.IPAddress)) == NAMES.ips
+
+
+@pytest.mark.parametrize(
+    ("hostname", "expected"),
+    [("BÜRO-PC", None), ("Office-PC", "office-pc.local"), ("pc.example.com", "pc.local")],
+)
+def test_local_name_must_fit_a_certificate(monkeypatch, hostname, expected):
+    monkeypatch.setattr(addresses.sys, "platform", "win32")
+    monkeypatch.setattr(addresses.socket, "gethostname", lambda: hostname)
+    assert addresses.local_name() == expected
+
+
 def test_private_addresses_filters(monkeypatch):
     monkeypatch.setattr(
         addresses.psutil,

@@ -275,7 +275,9 @@ need the next installer downloaded by hand, once.
 Prerequisites: Python 3.14, [uv](https://docs.astral.sh/uv/), Node 22.12+.
 [ASTAP](https://www.hnsky.org/astap.htm) is an optional alternative plate solver
 and uses its separately installed star database. Intel Macs also need Xcode
-Command Line Tools for source-built dependencies (`xcode-select --install`).
+Command Line Tools for source-built dependencies (`xcode-select --install`), and
+since v0.56.0 a Rust toolchain and OpenSSL, because `cryptography` publishes no
+Intel Mac build. Intel Macs aren't tested.
 Camera raw files need `rawpy` and `exiv2`, which publish no Intel Mac builds
 (`rawpy`) and need macOS 14 (`exiv2`). The Linux installed app has raw files off
 because Exiv2's Linux build bundles an OpenSSL whose licence conflicts with the

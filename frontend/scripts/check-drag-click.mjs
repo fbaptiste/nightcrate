@@ -39,7 +39,7 @@ function setup() {
   const { guard, send } = setup();
   assert.equal(send("click"), false);
   guard.start();
-  send("pointerup");
+  send("pointerup", { isPrimary: true });
   guard.stop();
   assert.equal(send("click"), true);
   await wait(90);
@@ -50,7 +50,7 @@ function setup() {
 for (const ending of ["pointercancel", "pointerup"]) {
   const { guard, send } = setup();
   guard.start();
-  send(ending);
+  send(ending, { isPrimary: true });
   await wait(90);
   assert.equal(send("click"), false, `clicks must work again after ${ending}`);
 }
@@ -59,7 +59,7 @@ for (const ending of ["pointercancel", "pointerup"]) {
 {
   const { guard, send } = setup();
   guard.start();
-  send("pointercancel");
+  send("pointercancel", { isPrimary: true });
   send("pointerdown", { isPrimary: true });
   assert.equal(send("click"), false);
 }
@@ -69,6 +69,9 @@ for (const ending of ["pointercancel", "pointerup"]) {
   const { guard, send } = setup();
   guard.start();
   send("pointerdown", { isPrimary: false });
+  send("pointerup", { isPrimary: false });
+  send("pointercancel", { isPrimary: false });
+  await wait(90);
   assert.equal(send("click"), true);
 }
 
@@ -76,7 +79,7 @@ for (const ending of ["pointercancel", "pointerup"]) {
 {
   const { guard, send } = setup();
   guard.start();
-  send("pointerup");
+  send("pointerup", { isPrimary: true });
   send("pointerdown", { isPrimary: true });
   guard.start();
   await wait(90);

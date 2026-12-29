@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
-import json
 import plistlib
 import uuid
 from dataclasses import dataclass
@@ -12,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
@@ -22,6 +21,11 @@ from nightcrate.services.lan.store import write_atomic, write_private
 
 class AuthorityUnreadable(RuntimeError):
     """An existing certificate authority cannot be safely loaded."""
+
+
+COMMON_NAME_BYTES = 64  # the X.509 limit
+# Devices whose clock runs behind this computer's must still accept a new certificate.
+CLOCK_ALLOWANCE = timedelta(days=1)
 
 
 @dataclass(frozen=True)
@@ -64,6 +68,16 @@ def _load_authority(cert_pem: bytes, key_pem: bytes) -> tuple[x509.Certificate, 
     return cert, key
 
 
+def _fit(text: str, size: int) -> str:
+    """Shorten text to a number of UTF-8 bytes without splitting a character."""
+    return text.encode()[:size].decode(errors="ignore")
+
+
+def _authority_name(computer_name: str) -> str:
+    prefix, suffix = "NightCrate on ", " (local network only)"
+    return prefix + _fit(computer_name, COMMON_NAME_BYTES - len(prefix + suffix)) + suffix
+
+
 def load_or_create_authority(directory: Path, computer_name: str, now: datetime) -> Authority:
     cert_path = directory / "ca.pem"
     key_path = directory / "ca-key.pem"
@@ -85,7 +99,7 @@ def load_or_create_authority(directory: Path, computer_name: str, now: datetime)
         [
             x509.NameAttribute(
                 NameOID.COMMON_NAME,
-                f"NightCrate on {computer_name} (local network only)",
+                _authority_name(computer_name),
             )
         ]
     )
@@ -98,8 +112,8 @@ def load_or_create_authority(directory: Path, computer_name: str, now: datetime)
         .issuer_name(subject)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now)
-        .not_valid_after(now + timedelta(days=3650))
+        .not_valid_before(now - CLOCK_ALLOWANCE)
+        .not_valid_after(now - CLOCK_ALLOWANCE + timedelta(days=3650))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
         .add_extension(
             x509.KeyUsage(
@@ -144,7 +158,9 @@ def issue_server_certificate(
     if not isinstance(ca_key, ec.EllipticCurvePrivateKey):
         raise ValueError("the authority key is not an EC private key")
     key = ec.generate_private_key(ec.SECP256R1())
-    common_name = names.dns[0] if names.dns else str(names.ips[0])
+    # Devices check the full names below; this one is only a label.
+    common_name = _fit(names.dns[0] if names.dns else str(names.ips[0]), COMMON_NAME_BYTES)
+    not_after = now - CLOCK_ALLOWANCE + timedelta(days=397)
     sans: list[x509.GeneralName] = [x509.DNSName(value) for value in names.dns]
     sans.extend(x509.IPAddress(value) for value in names.ips)
     try:
@@ -165,8 +181,8 @@ def issue_server_certificate(
         .issuer_name(ca_cert.subject)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now)
-        .not_valid_after(now + timedelta(days=397))
+        .not_valid_before(now - CLOCK_ALLOWANCE)
+        .not_valid_after(not_after)
         .add_extension(x509.SubjectAlternativeName(sans), critical=False)
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
         .add_extension(authority_key_identifier, critical=False)
@@ -192,7 +208,7 @@ def issue_server_certificate(
         cert_pem=cert.public_bytes(serialization.Encoding.PEM),
         key_pem=_private_bytes(key),
         names=names,
-        not_after=now + timedelta(days=397),
+        not_after=not_after,
     )
 
 
@@ -204,9 +220,18 @@ def needs_reissue(existing: ServerCertificate | None, names: NetworkNames, now: 
     )
 
 
+def _issued_by(server: ServerCertificate, authority: Authority) -> bool:
+    try:
+        x509.load_pem_x509_certificate(server.cert_pem).verify_directly_issued_by(
+            x509.load_pem_x509_certificate(authority.cert_pem)
+        )
+    except ValueError, TypeError, InvalidSignature:
+        return False
+    return True
+
+
 def _load_server(directory: Path) -> ServerCertificate | None:
     try:
-        raw = json.loads((directory / "server.json").read_text(encoding="utf-8"))
         cert_pem = (directory / "server.pem").read_bytes()
         key_pem = (directory / "server-key.pem").read_bytes()
         cert = x509.load_pem_x509_certificate(cert_pem)
@@ -223,17 +248,19 @@ def _load_server(directory: Path) -> ServerCertificate | None:
             serialization.PublicFormat.SubjectPublicKeyInfo,
         ):
             return None
+        # Only the certificate itself says what it covers.
+        covered = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         names = NetworkNames(
-            dns=tuple(raw["dns"]),
-            ips=tuple(ipaddress.ip_address(value) for value in raw["ips"]),
+            dns=tuple(covered.get_values_for_type(x509.DNSName)),
+            ips=tuple(covered.get_values_for_type(x509.IPAddress)),
         )
         return ServerCertificate(
             cert_pem=cert_pem,
             key_pem=key_pem,
             names=names,
-            not_after=datetime.fromisoformat(raw["not_after"]),
+            not_after=cert.not_valid_after_utc,
         )
-    except OSError, ValueError, TypeError, KeyError, json.JSONDecodeError:
+    except OSError, ValueError, TypeError, x509.ExtensionNotFound:
         return None
 
 
@@ -244,21 +271,14 @@ def load_or_issue_server(
     now: datetime,
 ) -> tuple[ServerCertificate, NetworkNames | None]:
     existing = _load_server(directory)
+    if existing is not None and not _issued_by(existing, authority):
+        existing = None
     if existing is not None and not needs_reissue(existing, names, now):
         return existing, None
     previous = existing.names if existing is not None and existing.names != names else None
     issued = issue_server_certificate(authority, names, now)
     write_atomic(directory / "server.pem", issued.cert_pem)
     write_private(directory / "server-key.pem", issued.key_pem)
-    metadata = {
-        "dns": list(issued.names.dns),
-        "ips": [str(value) for value in issued.names.ips],
-        "not_after": issued.not_after.isoformat(),
-    }
-    write_atomic(
-        directory / "server.json",
-        (json.dumps(metadata, indent=2) + "\n").encode(),
-    )
     return issued, previous
 
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import ipaddress
+import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -14,7 +16,7 @@ from nightcrate.api.workspace_pin import WorkspacePinMiddleware
 from nightcrate.core import app_config
 from nightcrate.core import runtime as core_runtime
 from nightcrate.serve_lan import DoorMarker
-from nightcrate.services.lan import runtime
+from nightcrate.services.lan import runtime, store
 from nightcrate.services.lan.addresses import NetworkNames
 from nightcrate.services.lan.pairing import PairingCodes, cookie_value, hash_secret
 from nightcrate.services.lan.store import (
@@ -363,3 +365,125 @@ async def test_last_used_written_hourly_not_per_request(monkeypatch):
     assert "set-cookie" not in second.headers
     assert loads == 2
     assert load_devices(current).devices[0].last_used_at == NOW
+
+
+@pytest.mark.anyio
+async def test_unreadable_devices_survive_forget(monkeypatch):
+    save_devices(DevicesFile(devices=[_device("one"), _device("two")]))
+    path = app_config.APP_DIR / "lan" / "devices.json"
+    before = path.read_bytes()
+    real = type(path).read_text
+
+    def locked(self, *args, **kwargs):
+        if self.name == "devices.json":
+            raise PermissionError("locked")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", locked)
+    async with AsyncClient(
+        transport=ASGITransport(app=_app()), base_url="http://127.0.0.1:8765"
+    ) as client:
+        response = await client.delete("/api/lan/devices/one")
+
+    assert response.status_code == 503
+    assert "Nothing was changed" in response.json()["detail"]
+    assert path.read_bytes() == before
+
+
+@pytest.mark.anyio
+async def test_cancelled_forget_cannot_restore_another_device(monkeypatch):
+    save_devices(DevicesFile(devices=[_device("one"), _device("two")]))
+    real = store.save_devices
+    saving, release = threading.Event(), threading.Event()
+
+    def slow_first_save(devices):
+        if not saving.is_set():
+            saving.set()
+            assert release.wait(5)
+        real(devices)
+
+    monkeypatch.setattr(store, "save_devices", slow_first_save)
+    first = asyncio.create_task(lan.forget_device("one"))
+    assert await asyncio.to_thread(saving.wait, 5)
+    first.cancel()
+    await asyncio.wait([first])
+    second = asyncio.create_task(lan.forget_device("two"))
+    await asyncio.sleep(0.1)
+    release.set()
+    await second
+
+    assert load_devices(NOW).devices == []
+
+
+@pytest.mark.anyio
+async def test_recording_use_cannot_restore_a_forgotten_device(monkeypatch):
+    old = _device().model_copy(update={"last_used_at": NOW - timedelta(hours=2)})
+    save_devices(DevicesFile(devices=[old]))
+    real = lan.read_devices
+
+    async def forgotten_after_the_read(now=None):
+        devices = await real(now)
+        await lan.forget_device("paired")
+        return devices
+
+    monkeypatch.setattr(lan, "read_devices", forgotten_after_the_read)
+    found, refreshed = await lan.lookup_and_touch(cookie_value("paired", "secret"), NOW)
+
+    assert (found.state, refreshed) == ("forgotten", False)
+    assert load_devices(NOW).devices == []
+
+
+@pytest.mark.anyio
+async def test_simultaneous_requests_record_use_once(monkeypatch):
+    old = _device().model_copy(update={"last_used_at": NOW - timedelta(hours=2)})
+    save_devices(DevicesFile(devices=[old]))
+    stale = load_devices(NOW)
+    real, saves = store.save_devices, []
+
+    async def both_read_first(now=None):
+        return stale
+
+    def counted(devices):
+        saves.append(devices)
+        real(devices)
+
+    monkeypatch.setattr(lan, "read_devices", both_read_first)
+    monkeypatch.setattr(store, "save_devices", counted)
+    cookie = cookie_value("paired", "secret")
+    results = await asyncio.gather(*(lan.lookup_and_touch(cookie, NOW) for _ in range(4)))
+
+    assert [found.state for found, _ in results] == ["paired"] * 4
+    assert sorted(refreshed for _, refreshed in results) == [False, False, False, True]
+    assert len(saves) == 1
+
+
+@pytest.mark.anyio
+async def test_unsaved_last_use_does_not_refuse_the_device(monkeypatch):
+    old = _device().model_copy(update={"last_used_at": NOW - timedelta(hours=2)})
+    save_devices(DevicesFile(devices=[old]))
+
+    def fail(_devices):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(store, "save_devices", fail)
+    found, refreshed = await lan.lookup_and_touch(cookie_value("paired", "secret"), NOW)
+    assert (found.state, refreshed) == ("paired", False)
+
+
+@pytest.mark.anyio
+async def test_unsaved_pairing_asks_for_a_new_code(monkeypatch):
+    issued = runtime.pairing_codes.new_code(NOW)
+
+    def fail(_devices):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(store, "save_devices", fail)
+    async with AsyncClient(
+        transport=ASGITransport(app=_lan_app()), base_url="https://my-mac.local:8790"
+    ) as client:
+        response = await client.post(
+            "/api/lan/pair", json={"code": issued.code, "name": "iPad"}, headers=_origin()
+        )
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"code": "not_saved"}}
+    assert "set-cookie" not in response.headers

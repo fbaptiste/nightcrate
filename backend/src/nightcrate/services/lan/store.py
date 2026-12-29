@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import tempfile
+import threading
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -14,6 +18,11 @@ from pydantic import BaseModel, Field, ValidationError
 from nightcrate.core import app_config
 
 logger = logging.getLogger(__name__)
+
+# Held in the worker thread for a whole read or read-change-save, so writers
+# can't undo each other, even when the request that started one is cancelled.
+_settings_lock = threading.Lock()
+_devices_lock = threading.Lock()
 
 
 class AddressChange(BaseModel):
@@ -58,10 +67,44 @@ def _load[ModelT: BaseModel](path: Path, model: type[ModelT], default: ModelT) -
     if not path.exists():
         return default
     try:
-        return model.model_validate_json(path.read_text(encoding="utf-8"))
+        return model.model_validate_json(_read_text(path))
     except (OSError, ValidationError, ValueError, json.JSONDecodeError) as exc:
         logger.warning("[lan] ignoring invalid %s: %s", path.name, exc)
         return default
+
+
+def _read_text(path: Path) -> str:
+    """Read a file, waiting out a brief lock by another program."""
+    for delay in (0.05, 0.2):
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise
+        except OSError:
+            time.sleep(delay)
+    return path.read_text(encoding="utf-8")
+
+
+def _load_for_change[ModelT: BaseModel](
+    path: Path, model: type[ModelT], default: ModelT
+) -> tuple[ModelT, bool]:
+    """Load a file that is about to be rewritten, and say whether it is damaged.
+
+    A file that can't be read raises OSError, so it is never overwritten.
+    """
+    try:
+        return model.model_validate_json(_read_text(path)), False
+    except FileNotFoundError:
+        return default, False
+    except ValueError as exc:
+        logger.warning("[lan] %s is damaged: %s", path.name, exc)
+        return default, True
+
+
+def _keep_damaged(path: Path) -> None:
+    kept = path.with_name(f"{path.stem}.unreadable-{time.time_ns()}{path.suffix}")
+    shutil.copy2(path, kept)
+    logger.warning("[lan] kept damaged %s as %s", path.name, kept.name)
 
 
 def _write_atomic(path: Path, data: bytes, *, mode: int | None = None) -> None:
@@ -94,7 +137,20 @@ def write_private(path: Path, data: bytes) -> None:
 
 
 def load_settings() -> LanSettings:
-    return _load(lan_dir() / "settings.json", LanSettings, LanSettings())
+    with _settings_lock:
+        return _load(lan_dir() / "settings.json", LanSettings, LanSettings())
+
+
+def update_settings(change: Callable[[LanSettings], LanSettings]) -> LanSettings:
+    """Change the stored settings as one step. OSError means nothing changed."""
+    path = lan_dir() / "settings.json"
+    with _settings_lock:
+        current, damaged = _load_for_change(path, LanSettings, LanSettings())
+        changed = change(current)
+        if damaged:
+            _keep_damaged(path)
+        save_settings(changed)
+        return changed
 
 
 def save_settings(settings: LanSettings) -> None:
@@ -105,7 +161,29 @@ def save_settings(settings: LanSettings) -> None:
 
 
 def load_devices(now: datetime) -> DevicesFile:
-    loaded = _load(lan_dir() / "devices.json", DevicesFile, DevicesFile())
+    with _devices_lock:
+        return _recent(_load(lan_dir() / "devices.json", DevicesFile, DevicesFile()), now)
+
+
+def update_devices(change: Callable[[DevicesFile], DevicesFile], now: datetime) -> DevicesFile:
+    """Change the paired devices as one step. OSError means nothing changed.
+
+    A `change` that returns what it was given saves nothing.
+    """
+    path = lan_dir() / "devices.json"
+    with _devices_lock:
+        loaded, damaged = _load_for_change(path, DevicesFile, DevicesFile())
+        current = _recent(loaded, now)
+        changed = change(current)
+        if changed is current:
+            return current
+        if damaged:
+            _keep_damaged(path)
+        save_devices(changed)
+        return changed
+
+
+def _recent(loaded: DevicesFile, now: datetime) -> DevicesFile:
     cutoff = now.astimezone(UTC) - timedelta(days=90)
     return loaded.model_copy(
         update={

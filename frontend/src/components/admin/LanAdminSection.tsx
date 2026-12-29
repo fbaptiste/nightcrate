@@ -16,7 +16,7 @@ import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 
-import { releaseInstall, reserveInstall, type RunningActivity } from "@/api/app";
+import { releaseInstall, reserveInstall } from "@/api/app";
 import {
   fetchLanStatus,
   forgetDevice,
@@ -24,19 +24,8 @@ import {
   type LanStatus,
 } from "@/api/lan";
 import { isDesktopShell, restartApp } from "@/lib/desktopShell";
+import { errorText, runningWork } from "@/lib/errorText";
 import { AddDeviceDialog } from "./AddDeviceDialog";
-
-function joinedLabels(running: RunningActivity[]): { labels: string; verb: "is" | "are" } {
-  const values = running
-    .map((item) => item.label)
-    .filter((label): label is string => Boolean(label));
-  const labels = values.length < 2
-    ? values[0] ?? "Work"
-    : values.length === 2
-      ? `${values[0]} and ${values[1]}`
-      : `${values.slice(0, -1).join(", ")} and ${values.at(-1)}`;
-  return { labels, verb: values.length <= 1 ? "is" : "are" };
-}
 
 function pairedDate(value: string): string {
   return new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }).format(new Date(value));
@@ -74,7 +63,7 @@ export function LanAdminSection() {
     try {
       setStatus(await updateLanSettings(values));
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "NightCrate couldn't save the LAN setting.");
+      setError(errorText(caught, "NightCrate couldn't save the LAN setting."));
     }
   };
 
@@ -84,7 +73,7 @@ export function LanAdminSection() {
     try {
       const reservation = await reserveInstall();
       if ("running" in reservation) {
-        const { labels, verb } = joinedLabels(reservation.running);
+        const { labels, verb } = runningWork(reservation.running);
         setRestartMessage(`Can't restart yet: ${labels} ${verb} running. Wait for it to finish, or cancel it, then press Restart now again.`);
         return;
       }
@@ -96,10 +85,10 @@ export function LanAdminSection() {
         await restartApp(reservation.token);
       } catch (caught) {
         await releaseInstall(reservation.token);
-        setError(caught instanceof Error ? caught.message : "NightCrate couldn't restart.");
+        setError(errorText(caught, "NightCrate couldn't restart."));
       }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "NightCrate couldn't reserve the restart.");
+      setError(errorText(caught, "NightCrate couldn't reserve the restart."));
     }
   };
 
@@ -162,7 +151,7 @@ export function LanAdminSection() {
                     await forgetDevice(id);
                     await query.refetch();
                   } catch (caught) {
-                    setError(caught instanceof Error ? caught.message : "NightCrate couldn't forget the device.");
+                    setError(errorText(caught, "NightCrate couldn't forget the device."));
                   }
                 }}
               />

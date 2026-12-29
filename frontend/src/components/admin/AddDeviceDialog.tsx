@@ -9,6 +9,7 @@ import DialogTitle from "@mui/material/DialogTitle";
 import Typography from "@mui/material/Typography";
 
 import { createPairingCode, type PairingCode } from "@/api/lan";
+import { errorText } from "@/lib/errorText";
 
 function remaining(expiresAt: string, now: number): string {
   const seconds = Math.max(0, Math.ceil((new Date(expiresAt).getTime() - now) / 1000));
@@ -27,7 +28,7 @@ export function AddDeviceDialog({ open, onClose }: { open: boolean; onClose: () 
       setPairing(await createPairingCode());
       setNow(Date.now());
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "NightCrate couldn't make a pairing code.");
+      setError(errorText(caught, "NightCrate couldn't make a pairing code."));
     }
   }, []);
 

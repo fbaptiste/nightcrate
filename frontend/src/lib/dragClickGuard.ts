@@ -28,20 +28,24 @@ export function createDragClickGuard(target: Document = document) {
     start(): void {
       remove?.();
       const cancelClick = (event: Event) => event.preventDefault();
+      // Another finger's release doesn't end the drag.
+      const onPointerEnd = (event: PointerEvent) => {
+        if (event.isPrimary) stop();
+      };
       const onPointerDown = (event: PointerEvent) => {
         if (event.isPrimary) remove?.();
       };
       target.addEventListener("click", cancelClick, true);
-      target.addEventListener("pointerup", stop, true);
-      target.addEventListener("pointercancel", stop, true);
+      target.addEventListener("pointerup", onPointerEnd, true);
+      target.addEventListener("pointercancel", onPointerEnd, true);
       target.addEventListener("pointerdown", onPointerDown, true);
       remove = () => {
         window.clearTimeout(timer);
         timer = undefined;
         remove = null;
         target.removeEventListener("click", cancelClick, true);
-        target.removeEventListener("pointerup", stop, true);
-        target.removeEventListener("pointercancel", stop, true);
+        target.removeEventListener("pointerup", onPointerEnd, true);
+        target.removeEventListener("pointercancel", onPointerEnd, true);
         target.removeEventListener("pointerdown", onPointerDown, true);
       };
     },
