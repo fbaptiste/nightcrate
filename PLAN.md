@@ -346,6 +346,14 @@ Fred added Home opening at once and one workspace per request.
   - **Checks:** the full backend suite on the recheck's code, 4,869 passed
     and 5 skipped. After the last two fixes, the LAN tests (95) pass; ruff,
     format and bandit are clean; every `check:` script passes; lint at 76.
+  - **PR #36's first run:** Linux passed; one test each failed on Mac and
+    Windows, both faults in the tests:
+    - `test_same_key_renders_in_two_workspaces`, the unexplained failure from
+      November. A shared lock that two tasks had waited for stayed tied to
+      that test's event loop. Every test now starts with fresh locks. The app
+      has one event loop, so it isn't affected.
+    - the migration 0076 test compared `updated_at`, which a trigger changes,
+      so it failed when the second ticked over.
   - **Not handled** (Fred's decision): `cryptography` has no Intel Mac build,
     so installing from source there needs Rust and OpenSSL. README says so.
 **LAN mode.** Only these decisions exist so far:

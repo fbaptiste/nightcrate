@@ -11,7 +11,7 @@ import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
-from nightcrate.api import admin, app_activity, ingest, plate_solve, weather
+from nightcrate.api import admin, app_activity, ingest, plate_solve, updates, weather
 from nightcrate.core import runtime
 from nightcrate.core.app_config import AppConfig, DatabaseEntry, save_config
 from nightcrate.db import session
@@ -253,6 +253,25 @@ async def test_thumbnail_task_after_switch_not_joined(_template_db, tmp_path):
     finally:
         await task
         thumbnails._in_flight.pop(a_key, None)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("_run", [1, 2])
+async def test_shared_locks_are_not_tied_to_an_earlier_test(_run):
+    # The second run fails if the first one's event loop still owns a lock.
+    async def hold(lock):
+        async with lock:
+            await asyncio.sleep(0)
+
+    for lock in (
+        admin._DATABASE_CHANGE_LOCK,
+        ingest._INGEST_LOCK,
+        ingest._ANALYZE_LOCK,
+        updates._state_lock,
+        updates._single_flight_lock,
+        image_cache.lock,
+    ):
+        await asyncio.gather(hold(lock), hold(lock))
 
 
 @pytest.mark.anyio
