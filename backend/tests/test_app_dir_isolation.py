@@ -237,5 +237,5 @@ async def test_thumbnail_orphan_sweep_uses_redirected_app_dir(tmp_path: Path):
     async with get_db() as conn:
         removed = await thumbnails.sync_orphan_files(conn)
 
-    assert removed == 1
-    assert not orphan.exists()
+    assert removed == 0
+    assert orphan.exists()

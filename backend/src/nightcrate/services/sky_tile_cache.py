@@ -33,6 +33,7 @@ from typing import Literal
 import aiosqlite
 
 from nightcrate.core.tasks import cancellation_safe_connection, drain_task_map
+from nightcrate.db.session import create_workspace_task, lease_workspace, workspace_identity
 from nightcrate.services import hips_tiles, image_cache
 from nightcrate.services.sky_tiles import (
     TIERS,
@@ -93,6 +94,12 @@ class CellResult:
     body: bytes
     content_type: str
     status: Literal["hit", "placeholder", "error"]
+
+
+@dataclass(frozen=True, slots=True)
+class ReconcileResult:
+    rehydrated: int
+    orphans_removed: int
 
 
 def make_cell_key(
@@ -227,14 +234,20 @@ async def _insert_cache_row(
 
 async def _evict_lru(conn: aiosqlite.Connection, max_bytes: int) -> int:
     """Evict against the budget shared with DSO thumbnails."""
+    del max_bytes
     async with image_cache.lock:
-        return await image_cache.evict_lru_locked(conn, max_bytes)
+        return await image_cache.evict_lru_locked(conn)
 
 
 # ── Background fetch ─────────────────────────────────────────────────────────
 
-_in_flight: dict[CellKey, asyncio.Task] = {}
-_failure_backoff: dict[CellKey, float] = {}
+_CellMemoryKey = tuple[str | None, CellKey]
+_in_flight: dict[_CellMemoryKey, asyncio.Task] = {}
+_failure_backoff: dict[_CellMemoryKey, float] = {}
+
+
+def _memory_key(key: CellKey) -> _CellMemoryKey:
+    return (workspace_identity(), key)
 
 
 async def drain_background_fetches() -> None:
@@ -247,12 +260,13 @@ def _clock() -> float:
 
 
 def _failure_backoff_active(key: CellKey) -> bool:
-    deadline = _failure_backoff.get(key)
+    memory_key = _memory_key(key)
+    deadline = _failure_backoff.get(memory_key)
     if deadline is None:
         return False
     if deadline > _clock():
         return True
-    _failure_backoff.pop(key, None)
+    _failure_backoff.pop(memory_key, None)
     return False
 
 
@@ -286,13 +300,13 @@ async def _record_fetch_failure(
                 await conn.rollback()
             except Exception:  # noqa: BLE001 — recovery is best effort
                 logger.debug("[sky_tiles] rollback after failure sentinel failed", exc_info=True)
-            _failure_backoff[key] = _clock() + _FETCH_ERROR_BACKOFF.total_seconds()
+            _failure_backoff[_memory_key(key)] = _clock() + _FETCH_ERROR_BACKOFF.total_seconds()
             logger.exception(
                 "[sky_tiles] could not persist failure sentinel for cell=%s; using memory backoff",
                 key,
             )
         else:
-            _failure_backoff.pop(key, None)
+            _failure_backoff.pop(_memory_key(key), None)
 
 
 async def _fetch_and_store(
@@ -335,7 +349,12 @@ async def _fetch_and_store(
                 return
             try:
                 temporary.write_bytes(rendered.jpeg)
+                try:
+                    previous_size = path.stat().st_size
+                except OSError:
+                    previous_size = None
                 os.replace(temporary, path)
+                image_cache.note_file_written(path, previous_size)
             finally:
                 temporary.unlink(missing_ok=True)
             await _insert_cache_row(
@@ -345,7 +364,7 @@ async def _fetch_and_store(
                 source="dss2_color",
                 bytes_size=len(rendered.jpeg),
             )
-            await image_cache.evict_lru_locked(conn, max_cache_bytes)
+            await image_cache.evict_lru_locked(conn)
     except Exception as exc:  # noqa: BLE001 — persist failure and enforce backoff
         logger.warning("[sky_tiles] cell=%s persistence failed: %s", key, exc)
         await _record_fetch_failure(
@@ -356,7 +375,7 @@ async def _fetch_and_store(
             expected_generation=render_generation,
         )
         return
-    _failure_backoff.pop(key, None)
+    _failure_backoff.pop(_memory_key(key), None)
 
 
 async def _background_wrapper(
@@ -368,21 +387,23 @@ async def _background_wrapper(
     max_cache_bytes: int,
 ) -> None:
     """Run ``_fetch_and_store`` against a fresh aiosqlite connection."""
-    try:
-        async with cancellation_safe_connection(conn_factory) as conn:
-            conn.row_factory = aiosqlite.Row
-            await _fetch_and_store(
-                conn,
-                key,
-                region_ra_deg=region_ra_deg,
-                region_dec_deg=region_dec_deg,
-                max_cache_bytes=max_cache_bytes,
-            )
-    except Exception:  # noqa: BLE001 — background tasks mustn't crash the server
-        logger.exception("[sky_tiles] background fetch crashed for cell=%s", key)
-    finally:
-        if _in_flight.get(key) is asyncio.current_task():
-            _in_flight.pop(key, None)
+    with lease_workspace(workspace_identity()):
+        try:
+            async with cancellation_safe_connection(conn_factory) as conn:
+                conn.row_factory = aiosqlite.Row
+                await _fetch_and_store(
+                    conn,
+                    key,
+                    region_ra_deg=region_ra_deg,
+                    region_dec_deg=region_dec_deg,
+                    max_cache_bytes=max_cache_bytes,
+                )
+        except Exception:  # noqa: BLE001 — background tasks mustn't crash the server
+            logger.exception("[sky_tiles] background fetch crashed for cell=%s", key)
+        finally:
+            memory_key = _memory_key(key)
+            if _in_flight.get(memory_key) is asyncio.current_task():
+                _in_flight.pop(memory_key, None)
 
 
 # ── Public API ───────────────────────────────────────────────────────────────
@@ -405,6 +426,7 @@ async def get_cell(
     (optionally) hold the request open via ``asyncio.shield`` so the
     real image lands in the same HTTP round trip.
     """
+    memory_key = _memory_key(key)
     row = await _lookup_cache_row(conn, key)
 
     # Cache hit — serve and refresh LRU.
@@ -414,8 +436,12 @@ async def get_cell(
             if path is None:
                 raise FileNotFoundError
             body = path.read_bytes()
+            try:
+                os.utime(path)
+            except OSError:
+                pass
             await _touch_last_access(conn, row["id"])
-            _failure_backoff.pop(key, None)
+            _failure_backoff.pop(memory_key, None)
             return CellResult(body=body, content_type="image/jpeg", status="hit")
         except FileNotFoundError:
             logger.warning(
@@ -436,9 +462,9 @@ async def get_cell(
         return CellResult(body=b"", content_type="image/png", status="error")
 
     # Miss — schedule (or reuse) the background fetch.
-    task = _in_flight.get(key)
+    task = _in_flight.get(memory_key)
     if task is None:
-        task = asyncio.create_task(
+        task = create_workspace_task(
             _background_wrapper(
                 conn_factory,
                 key,
@@ -447,7 +473,7 @@ async def get_cell(
                 max_cache_bytes=max_cache_bytes,
             )
         )
-        _in_flight[key] = task
+        _in_flight[memory_key] = task
         logger.debug("[sky_tiles] miss cell=%s — enqueued fetch", key)
     else:
         logger.debug("[sky_tiles] miss cell=%s — fetch already in flight", key)
@@ -468,6 +494,10 @@ async def get_cell(
                     if path is None:
                         raise FileNotFoundError
                     body = path.read_bytes()
+                    try:
+                        os.utime(path)
+                    except OSError:
+                        pass
                     await _touch_last_access(conn, row["id"])
                     return CellResult(body=body, content_type="image/jpeg", status="hit")
                 except FileNotFoundError:
@@ -483,16 +513,19 @@ async def get_cell(
 async def clear_cache(conn: aiosqlite.Connection) -> int:
     """Wipe the metadata table and every file on disk. Returns files deleted."""
     async with image_cache.lock:
-        cursor = await conn.execute("SELECT file_path FROM sky_tile_cache")
-        rows = await cursor.fetchall()
         deleted = 0
-        for row in rows:
-            path = image_cache.resolve_path(str(row["file_path"]), "sky_tile")
-            if path is None:
+        directory = cell_dir(create=False)
+        entries = list(directory.iterdir()) if directory.is_dir() else []
+        for path in entries:
+            if not path.is_file() or not image_cache.is_cache_owned_filename(path.name, "sky_tile"):
                 continue
-            existed = path.exists()
-            path.unlink(missing_ok=True)
-            deleted += int(existed)
+            try:
+                size = path.stat().st_size
+                path.unlink()
+            except OSError:
+                continue
+            image_cache.note_file_removed(size)
+            deleted += 1
         await conn.execute("DELETE FROM sky_tile_cache")
         await conn.commit()
         _failure_backoff.clear()
@@ -518,7 +551,7 @@ _SLUG_TO_HIPS: dict[str, str] = {
 }
 
 
-async def rehydrate_from_disk(conn: aiosqlite.Connection) -> int:
+async def _rehydrate_locked(conn: aiosqlite.Connection) -> int:
     """Re-index on-disk tile files that are missing from the cache table.
 
     Fires on app startup before the orphan sweep so a user who wipes
@@ -531,77 +564,76 @@ async def rehydrate_from_disk(conn: aiosqlite.Connection) -> int:
 
     Returns the number of rows inserted.
     """
-    async with image_cache.lock:
-        d = cell_dir(create=False)
-        if not d.is_dir():
-            return 0
+    d = cell_dir(create=False)
+    if not d.is_dir():
+        return 0
 
-        inserted = 0
-        changed = False
-        for entry in d.iterdir():
-            if not entry.is_file() or entry.suffix != ".jpg":
-                continue
-            if image_cache.resolve_path(entry.name, "sky_tile") is None:
-                continue
-            match = _REHYDRATE_FILENAME_RE.match(entry.name)
-            if match is None:
-                continue
-            hips = _SLUG_TO_HIPS.get(match.group("slug"))
-            if hips is None:
-                continue
-            size_bytes = entry.stat().st_size
-            if size_bytes < 100:
-                continue
-            values = (
-                hips,
-                int(match.group("nside")),
-                int(match.group("ipix")),
-                match.group("tier"),
-                int(match.group("csize")),
-                int(match.group("w")),
-                int(match.group("h")),
-                int(match.group("i")),
-                int(match.group("j")),
-            )
-            cursor = await conn.execute(
-                """
-                SELECT id, file_path, bytes FROM sky_tile_cache
-                WHERE hips_survey = ? AND healpix_nside = ? AND healpix_ipix = ?
-                  AND tier = ? AND cell_size_deg_x100 = ?
-                  AND cell_width_px = ? AND cell_height_px = ?
-                  AND cell_i = ? AND cell_j = ?
-                """,
-                values,
-            )
-            existing = await cursor.fetchone()
-            if existing is not None:
-                if existing["file_path"] != entry.name or int(existing["bytes"]) != size_bytes:
-                    await conn.execute(
-                        "UPDATE sky_tile_cache SET file_path = ?, bytes = ? WHERE id = ?",
-                        (entry.name, size_bytes, existing["id"]),
-                    )
-                    changed = True
-                continue
-            await conn.execute(
-                """
-                INSERT INTO sky_tile_cache (
-                    hips_survey, healpix_nside, healpix_ipix, tier,
-                    cell_size_deg_x100, cell_width_px, cell_height_px,
-                    cell_i, cell_j, file_path, source, bytes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'dss2_color', ?)
-                """,
-                (*values, entry.name, size_bytes),
-            )
-            inserted += 1
-            changed = True
-        if changed:
-            await conn.commit()
-        if inserted:
-            logger.info("[sky_tiles] rehydrated %d on-disk file(s) into the cache index", inserted)
-        return inserted
+    inserted = 0
+    changed = False
+    for entry in d.iterdir():
+        if not entry.is_file() or entry.suffix != ".jpg":
+            continue
+        if image_cache.resolve_path(entry.name, "sky_tile") is None:
+            continue
+        match = _REHYDRATE_FILENAME_RE.match(entry.name)
+        if match is None:
+            continue
+        hips = _SLUG_TO_HIPS.get(match.group("slug"))
+        if hips is None:
+            continue
+        size_bytes = entry.stat().st_size
+        if size_bytes < 100:
+            continue
+        values = (
+            hips,
+            int(match.group("nside")),
+            int(match.group("ipix")),
+            match.group("tier"),
+            int(match.group("csize")),
+            int(match.group("w")),
+            int(match.group("h")),
+            int(match.group("i")),
+            int(match.group("j")),
+        )
+        cursor = await conn.execute(
+            """
+            SELECT id, file_path, bytes FROM sky_tile_cache
+            WHERE hips_survey = ? AND healpix_nside = ? AND healpix_ipix = ?
+              AND tier = ? AND cell_size_deg_x100 = ?
+              AND cell_width_px = ? AND cell_height_px = ?
+              AND cell_i = ? AND cell_j = ?
+            """,
+            values,
+        )
+        existing = await cursor.fetchone()
+        if existing is not None:
+            if existing["file_path"] != entry.name or int(existing["bytes"]) != size_bytes:
+                await conn.execute(
+                    "UPDATE sky_tile_cache SET file_path = ?, bytes = ? WHERE id = ?",
+                    (entry.name, size_bytes, existing["id"]),
+                )
+                changed = True
+            continue
+        await conn.execute(
+            """
+            INSERT INTO sky_tile_cache (
+                hips_survey, healpix_nside, healpix_ipix, tier,
+                cell_size_deg_x100, cell_width_px, cell_height_px,
+                cell_i, cell_j, file_path, source, bytes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'dss2_color', ?)
+            """,
+            (*values, entry.name, size_bytes),
+        )
+        inserted += 1
+        changed = True
+    if changed:
+        await conn.commit()
+    if inserted:
+        logger.info("[sky_tiles] rehydrated %d on-disk file(s) into the cache index", inserted)
+    return inserted
 
 
-async def sync_orphan_files(conn: aiosqlite.Connection) -> int:
+async def _sync_orphans_locked(conn: aiosqlite.Connection) -> int:
     """Delete on-disk files not referenced by any cache row.
 
     Called on app startup AFTER ``rehydrate_from_disk``, so any file
@@ -609,46 +641,50 @@ async def sync_orphan_files(conn: aiosqlite.Connection) -> int:
     left is either corrupt, from an unrecognised hips survey, or has
     been removed from the cache table explicitly.
     """
+    d = cell_dir(create=False)
+    if not d.is_dir():
+        return 0
+
+    removed = 0
+    for entry in d.iterdir():
+        if not entry.is_file():
+            continue
+        if image_cache.resolve_path(entry.name, "sky_tile") is None:
+            continue
+        if entry.name.startswith(".") and entry.suffix == ".tmp":
+            try:
+                size = entry.stat().st_size
+                entry.unlink()
+            except OSError:
+                continue
+            image_cache.note_file_removed(size)
+            removed += 1
+    if removed:
+        logger.info("[sky_tiles] startup sweep removed %d orphan file(s)", removed)
+    return removed
+
+
+async def rehydrate_from_disk(conn: aiosqlite.Connection) -> int:
     async with image_cache.lock:
-        d = cell_dir(create=False)
-        if not d.is_dir():
-            return 0
+        return await _rehydrate_locked(conn)
 
-        cursor = await conn.execute("SELECT file_path FROM sky_tile_cache")
-        known = {
-            path.name
-            for row in await cursor.fetchall()
-            if (path := image_cache.resolve_path(str(row["file_path"]), "sky_tile")) is not None
-        }
 
-        removed = 0
-        for entry in d.iterdir():
-            if not entry.is_file():
-                continue
-            if image_cache.resolve_path(entry.name, "sky_tile") is None:
-                continue
-            if entry.name.startswith(".") and entry.suffix == ".tmp":
-                entry.unlink(missing_ok=True)
-                removed += 1
-                continue
-            if entry.suffix != ".jpg" or not _CELL_FILENAME_RE.match(entry.name):
-                continue
-            if entry.name not in known:
-                entry.unlink(missing_ok=True)
-                removed += 1
-        if removed:
-            logger.info("[sky_tiles] startup sweep removed %d orphan file(s)", removed)
-        return removed
+async def sync_orphan_files(conn: aiosqlite.Connection) -> int:
+    async with image_cache.lock:
+        return await _sync_orphans_locked(conn)
+
+
+async def reconcile(conn: aiosqlite.Connection) -> ReconcileResult:
+    """Rebuild the index and sweep temporary files under one cache lock."""
+    async with image_cache.lock:
+        rehydrated = await _rehydrate_locked(conn)
+        removed = await _sync_orphans_locked(conn)
+        image_cache.rebuild_physical_total()
+        return ReconcileResult(rehydrated=rehydrated, orphans_removed=removed)
 
 
 async def cache_stats(conn: aiosqlite.Connection, *, max_bytes: int) -> dict[str, int]:
     """Cache-usage metrics for a future Settings-page integration."""
-    cursor = await conn.execute(
-        "SELECT COUNT(*) AS cnt, COALESCE(SUM(bytes), 0) AS total FROM sky_tile_cache"
-    )
-    row = await cursor.fetchone()
-    return {
-        "total_bytes": int(row["total"]) if row else 0,
-        "row_count": int(row["cnt"]) if row else 0,
-        "max_bytes": max_bytes,
-    }
+    del conn
+    count, total = image_cache.physical_stats("sky_tile")
+    return {"total_bytes": total, "row_count": count, "max_bytes": max_bytes}

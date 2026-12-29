@@ -20,7 +20,7 @@ full run log, and `NN-codex-<step>.md` for Codex's final message. Record
 ## Profiles
 
 Define these in the shell before running; they match
-[§10](../../../docs/agent-collaboration.md#10-command-profiles-codex-cli-01560).
+[§10](../../../docs/agent-collaboration.md#10-command-profiles-codex-cli-01773).
 Only Fred changes models or effort levels.
 
 ```bash
@@ -28,10 +28,10 @@ COMMON=(--ignore-user-config --ignore-rules --disable memories
   --disable external_agent_memory_import --disable hooks --disable apps
   --disable plugins -c 'approval_policy="never"'
   -c 'model_reasoning_summary="detailed"')
-PLAN=(-m gpt-6-astra -c 'model_reasoning_effort="xhigh"' -s read-only)
-IMPL=(-m gpt-5.6-sol -c 'model_reasoning_effort="high"' -s workspace-write
+PLAN=(-m gpt-6.2-astra -c 'model_reasoning_effort="xhigh"' -s read-only)
+IMPL=(-m gpt-6.2-sol -c 'model_reasoning_effort="high"' -s workspace-write
   --add-dir "$HOME/.cache/uv" -c 'web_search="disabled"')
-REVIEW=(-m gpt-5.6-sol -c 'model_reasoning_effort="high"' -s read-only)
+REVIEW=(-m gpt-6.2-sol -c 'model_reasoning_effort="high"' -s read-only)
 ```
 
 **Fresh session.** Put the full brief in a record file and pass a short pointer:
@@ -47,7 +47,11 @@ the session ID from the log's `session id:` header line. Always redirect
 stdin from `/dev/null`, for `resume` too: with stdin left open, `codex exec`
 can wait at "Reading additional input from stdin..." indefinitely (a
 v0.43.1 review sat idle for three hours). Check the log a few seconds after
-launch; the header should follow that line.
+launch; the header should follow that line. Under codex-cli 0.177.3 a run
+can then sit at "Reconnecting... 1/5" for several minutes before it proceeds
+(2026-12-12: every resume, 2–3 minutes; one fresh session, about 7 minutes;
+all completed). Wait for the completion notice rather than treating that as a
+hang.
 
 **Resume** by ID, never `--last`, from the repository directory: `resume` takes
 the shell's current directory as its workspace, whatever the original session
@@ -56,11 +60,11 @@ used (a canary resumed from another folder wrote there). It accepts no `-s`,
 
 ```bash
 # Plan discussion or review
-codex exec resume "$SID" "${COMMON[@]}" -m gpt-6-astra \
+codex exec resume "$SID" "${COMMON[@]}" -m gpt-6.2-astra \
   -c 'model_reasoning_effort="xhigh"' -c 'sandbox_mode="read-only"' -o ... "<prompt>" \
   < /dev/null > ... 2>&1
 # Implementation
-codex exec resume "$SID" "${COMMON[@]}" -m gpt-5.6-sol \
+codex exec resume "$SID" "${COMMON[@]}" -m gpt-6.2-sol \
   -c 'model_reasoning_effort="high"' -c 'sandbox_mode="workspace-write"' \
   -c "sandbox_workspace_write.writable_roots=[\"$HOME/.cache/uv\"]" \
   -c 'web_search="disabled"' -o ... "<prompt>" < /dev/null > ... 2>&1

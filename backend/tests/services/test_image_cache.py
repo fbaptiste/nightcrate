@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -81,35 +82,46 @@ def test_resolve_path_rejects_escaping_symlink(tmp_path):
     assert outside.read_bytes() == b"outside"
 
 
-async def test_combined_stats_and_lru_share_one_budget(tmp_path):
+async def test_combined_stats_and_lru_share_one_budget(tmp_path, monkeypatch):
     thumbs = image_cache.cache_dir("thumbnail", create=True)
     tiles = image_cache.cache_dir("sky_tile", create=True)
-    (thumbs / "thumb.jpg").write_bytes(b"t" * 120)
-    (tiles / "tile.jpg").write_bytes(b"s" * 100)
+    thumb_name = "ra10000_dec10000_list_180x180.jpg"
+    tile_name = "CDS_P_DSS2_color_n8_p200_narrow_50_800x800_0_0.jpg"
+    thumb_path = thumbs / thumb_name
+    tile_path = tiles / tile_name
+    thumb_path.write_bytes(b"t" * 120)
+    tile_path.write_bytes(b"s" * 100)
+    os.utime(tile_path, (1, 1))
+    os.utime(thumb_path, (2, 2))
+
+    async def budget():
+        return 120
+
+    monkeypatch.setattr(image_cache, "current_budget", budget)
 
     async with get_db() as conn:
-        await _seed_thumbnail(conn, "thumb.jpg", 120, "2026-01-01 00:00:00")
-        await _seed_sky_tile(conn, "tile.jpg", 100, "2026-01-01 00:00:00")
+        await _seed_thumbnail(conn, thumb_name, 120, "2026-01-01 00:00:00")
+        await _seed_sky_tile(conn, tile_name, 100, "2026-01-01 00:00:00")
         await conn.commit()
         stats = await image_cache.combined_stats(conn, max_bytes=120)
         async with image_cache.lock:
-            evicted = await image_cache.evict_lru_locked(conn, 120)
+            evicted = await image_cache.evict_lru_locked(conn)
 
         assert stats == {"total_bytes": 220, "row_count": 2, "max_bytes": 120}
         assert evicted == 1
         # Ties are deterministic: sky_tile sorts before thumbnail.
-        assert (thumbs / "thumb.jpg").is_file()
-        assert not (tiles / "tile.jpg").exists()
+        assert thumb_path.is_file()
+        assert not tile_path.exists()
         rows = await conn.execute_fetchall("SELECT file_path FROM thumbnail_cache")
-        assert [row["file_path"] for row in rows] == ["thumb.jpg"]
+        assert [row["file_path"] for row in rows] == [thumb_name]
         assert not await conn.execute_fetchall("SELECT id FROM sky_tile_cache")
 
 
 async def test_clear_all_remaps_legacy_paths_and_never_touches_original(tmp_path):
     old_root = tmp_path / "old-copy"
     old_root.mkdir()
-    old_thumb = old_root / "thumb.jpg"
-    old_tile = old_root / "tile.jpg"
+    old_thumb = old_root / "ra10000_dec10000_list_180x180.jpg"
+    old_tile = old_root / "CDS_P_DSS2_color_n8_p1_narrow_25_512x512_0_0.jpg"
     old_thumb.write_bytes(b"original thumbnail")
     old_tile.write_bytes(b"original tile")
 
@@ -169,7 +181,7 @@ async def test_clear_all_removes_unindexed_owned_files_and_preserves_bystanders(
 
 async def test_lru_keeps_row_when_unlink_fails(tmp_path, monkeypatch):
     thumbs = image_cache.cache_dir("thumbnail", create=True)
-    path = thumbs / "locked.jpg"
+    path = thumbs / "ra10000_dec10000_list_180x180.jpg"
     path.write_bytes(b"x" * 200)
     original_unlink = Path.unlink
 
@@ -179,10 +191,15 @@ async def test_lru_keeps_row_when_unlink_fails(tmp_path, monkeypatch):
         return original_unlink(candidate, *args, **kwargs)
 
     monkeypatch.setattr(Path, "unlink", fail_locked)
+
+    async def budget():
+        return 0
+
+    monkeypatch.setattr(image_cache, "current_budget", budget)
     async with get_db() as conn:
         await _seed_thumbnail(conn, path.name, 200, "2026-01-01 00:00:00")
         await conn.commit()
         async with image_cache.lock:
-            assert await image_cache.evict_lru_locked(conn, 0) == 0
+            assert await image_cache.evict_lru_locked(conn) == 0
         assert await conn.execute_fetchall("SELECT id FROM thumbnail_cache")
     assert path.is_file()

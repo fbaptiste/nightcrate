@@ -1751,9 +1751,22 @@ else:
     image = tmp_path / "image.fits"
     image.write_bytes(b"input")
     monkeypatch.setattr(plate_solve, "_ASTAP_NEAR_SECONDS", 0.05)
+    real_wait_for = asyncio.wait_for
+    forced_timeout = False
+
+    async def timeout_first_step(awaitable, timeout):
+        nonlocal forced_timeout
+        if not forced_timeout:
+            forced_timeout = True
+            awaitable.close()
+            raise TimeoutError
+        return await real_wait_for(awaitable, timeout)
+
+    monkeypatch.setattr(plate_solve.asyncio, "wait_for", timeout_first_step)
 
     result, attempts = await _run_chain(astap, image)
 
+    assert forced_timeout
     assert result.solved
     assert [attempt.outcome for attempt in attempts] == ["step_timeout", "solved"]
 

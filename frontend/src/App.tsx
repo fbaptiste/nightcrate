@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { createBrowserRouter, RouterProvider } from "react-router-dom";
+import { createBrowserRouter, Navigate, RouterProvider } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { AppShell } from "@/components/AppShell";
@@ -17,13 +17,18 @@ import ProjectDetailPage from "@/pages/ProjectDetailPage";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useThumbnailCacheStore } from "@/stores/thumbnailCacheStore";
 import { fetchHealth } from "@/api/admin";
+import { fetchDeviceStatus } from "@/api/lan";
 import { fetchThumbnailCacheStats } from "@/api/planner";
 import { SetupWizard } from "@/components/SetupWizard";
 import { ImageViewerPage } from "@/pages/ImageViewerPage";
 import { WorkspaceProblemScreen } from "@/components/workspace/WorkspaceProblemScreen";
 import { RouteErrorPage } from "@/components/common/PageError";
+import { StartingView } from "@/components/StartingView";
+import { PairPage } from "@/pages/PairPage";
+import { healthRetryDelay, startupView } from "@/lib/startup";
 
 const router = createBrowserRouter([
+  { path: "/pair", element: <Navigate to="/" replace /> },
   { path: "/image-viewer", element: <ImageViewerPage />, errorElement: <RouteErrorPage /> },
   {
     path: "/",
@@ -62,7 +67,7 @@ const router = createBrowserRouter([
 function AppContent() {
   const load = useSettingsStore((s) => s.load);
   const setGeneration = useThumbnailCacheStore((s) => s.setGeneration);
-  // Retry forever with exponential backoff capped at 3 s. In ``make
+  // Retry forever. In ``make
   // dev`` the frontend comes up before the backend (backend boots in
   // ~5 s while Vite is ready in <200 ms); without this the 3-default-
   // retries burn through during the first second and the page
@@ -74,14 +79,22 @@ function AppContent() {
     queryKey: ["health"],
     queryFn: fetchHealth,
     retry: Infinity,
-    retryDelay: (attempt) => Math.min(250 * 2 ** attempt, 3000),
+    retryDelay: healthRetryDelay,
   });
   const health = healthQuery.data;
+  const deviceQuery = useQuery({
+    queryKey: ["device-status"],
+    queryFn: fetchDeviceStatus,
+    retry: Infinity,
+    retryDelay: healthRetryDelay,
+    staleTime: Infinity,
+  });
+  const view = startupView(health, deviceQuery.data);
 
   const { data: thumbnailStats } = useQuery({
     queryKey: ["thumbnail-cache-stats"],
     queryFn: fetchThumbnailCacheStats,
-    enabled: health?.db_configured === true,
+    enabled: view === "app",
     staleTime: Infinity,
   });
   useEffect(() => {
@@ -91,14 +104,19 @@ function AppContent() {
   }, [thumbnailStats?.generation, setGeneration]);
 
   useEffect(() => {
-    if (health?.db_configured) {
+    if (view === "app") {
       load();
     }
-  }, [health?.db_configured, load]);
+  }, [view, load]);
 
-  if (!healthQuery.isSuccess) return null;
-  if (health?.workspace_problem) return <WorkspaceProblemScreen problem={health.workspace_problem} currentVersion={health.version} />;
-  if (!health?.db_configured) return <SetupWizard />;
+  if (view === "starting") {
+    return <StartingView path={window.location.pathname} />;
+  }
+  if (view === "pair") return <PairPage forgotten={deviceQuery.data?.state === "forgotten"} />;
+  if (view === "problem" && health?.workspace_problem) {
+    return <WorkspaceProblemScreen problem={health.workspace_problem} currentVersion={health.version} />;
+  }
+  if (view === "setup") return <SetupWizard />;
 
   return <RouterProvider router={router} />;
 }

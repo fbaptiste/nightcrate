@@ -18,6 +18,13 @@ def _sleep_child() -> None:
     time.sleep(300)
 
 
+def lan_network_names() -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """Return fixed LAN names for opt-in subprocess tests only."""
+    if os.getenv("NIGHTCRATE_TEST_LAN_NAMES") != "1":
+        return None
+    return ("my-mac.local",), ("192.168.1.20",)
+
+
 @asynccontextmanager
 async def busy_children():
     """Start the opt-in test children and keep them registered until reaped."""

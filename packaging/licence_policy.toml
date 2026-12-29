@@ -6,6 +6,7 @@ accepted = [
   "BSD-3-Clause",
   "BSL-1.0",
   "CC0-1.0",
+  "curl",
   "GPL-2.0-or-later",
   "GPL-3.0",
   "GPL-3.0-or-later",
@@ -48,6 +49,53 @@ packages = ["webpki-root-certs"]
 
 [choices]
 r-efi = "MIT"
+cryptography = "BSD-3-Clause"
+itoa = "Apache-2.0"
+once_cell = "Apache-2.0"
+self_cell = "Apache-2.0"
+
+[[bundled_native]]
+package = "cryptography"
+files = "_rust.*\\.(?:so|pyd|dll)"
+component = "cryptography native extension"
+licence = "BSD-3-Clause"
+source_url = "https://github.com/pyca/cryptography"
+notice_file = "LICENSE.BSD"
+reviewed_version = "50.0.2"
+embedded = [
+  { component = "OpenSSL", version = "4.0.3", licence = "Apache-2.0", source_url = "https://www.openssl.org/", notice_file = "Apache-2.0.txt" },
+  { component = "cryptography-cffi", version = "0.50.2", licence = "BSD-3-Clause", source_url = "https://github.com/pyca/cryptography", notice_file = "LICENSE.BSD" },
+  { component = "cryptography-crypto", version = "0.50.2", licence = "BSD-3-Clause", source_url = "https://github.com/pyca/cryptography", notice_file = "LICENSE.BSD" },
+  { component = "cryptography-keepalive", version = "0.50.2", licence = "BSD-3-Clause", source_url = "https://github.com/pyca/cryptography", notice_file = "LICENSE.BSD" },
+  { component = "cryptography-key-parsing", version = "0.50.2", licence = "BSD-3-Clause", source_url = "https://github.com/pyca/cryptography", notice_file = "LICENSE.BSD" },
+  { component = "cryptography-openssl", version = "0.50.2", licence = "BSD-3-Clause", source_url = "https://github.com/pyca/cryptography", notice_file = "LICENSE.BSD" },
+  { component = "cryptography-x509", version = "0.50.2", licence = "BSD-3-Clause", source_url = "https://github.com/pyca/cryptography", notice_file = "LICENSE.BSD" },
+  { component = "cryptography-x509-verification", version = "0.50.2", licence = "BSD-3-Clause", source_url = "https://github.com/pyca/cryptography", notice_file = "LICENSE.BSD" },
+  { component = "asn1", version = "0.24.1", licence = "BSD-3-Clause", source_url = "https://crates.io/crates/asn1", notice_file = "cryptography-50.0.2/asn1-0.24.1/LICENSE" },
+  { component = "base64", version = "0.23.0", licence = "MIT OR Apache-2.0", source_url = "https://crates.io/crates/base64", notice_file = "cryptography-50.0.2/base64-0.23.0/LICENSE-MIT" },
+  { component = "bitflags", version = "2.13.1", licence = "MIT OR Apache-2.0", source_url = "https://crates.io/crates/bitflags", notice_file = "cryptography-50.0.2/bitflags-2.13.1/LICENSE-MIT" },
+  { component = "cfg-if", version = "1.0.4", licence = "MIT OR Apache-2.0", source_url = "https://crates.io/crates/cfg-if", notice_file = "cryptography-50.0.2/cfg-if-1.0.4/LICENSE-MIT" },
+  { component = "foreign-types", version = "0.3.2", licence = "MIT/Apache-2.0", source_url = "https://crates.io/crates/foreign-types", notice_file = "cryptography-50.0.2/foreign-types-0.3.2/LICENSE-MIT" },
+  { component = "foreign-types-shared", version = "0.1.1", licence = "MIT/Apache-2.0", source_url = "https://crates.io/crates/foreign-types-shared", notice_file = "cryptography-50.0.2/foreign-types-shared-0.1.1/LICENSE-MIT" },
+  { component = "itoa", version = "1.0.18", licence = "MIT OR Apache-2.0", source_url = "https://crates.io/crates/itoa", notice_file = "Apache-2.0.txt" },
+  { component = "libc", version = "0.2.189", licence = "MIT OR Apache-2.0", source_url = "https://crates.io/crates/libc", notice_file = "cryptography-50.0.2/libc-0.2.189/LICENSE-MIT" },
+  { component = "once_cell", version = "1.21.4", licence = "MIT OR Apache-2.0", source_url = "https://crates.io/crates/once_cell", notice_file = "Apache-2.0.txt" },
+  { component = "openssl", version = "0.10.81", licence = "Apache-2.0", source_url = "https://crates.io/crates/openssl", notice_file = "Apache-2.0.txt" },
+  { component = "openssl-sys", version = "0.9.117", licence = "MIT", source_url = "https://crates.io/crates/openssl-sys", notice_file = "cryptography-50.0.2/openssl-sys-0.9.117/LICENSE-MIT" },
+  { component = "pem", version = "4.0.0", licence = "MIT", source_url = "https://crates.io/crates/pem", notice_file = "cryptography-50.0.2/pem-4.0.0/LICENSE.md" },
+  { component = "portable-atomic", version = "1.14.0", licence = "Apache-2.0 OR MIT", source_url = "https://crates.io/crates/portable-atomic", notice_file = "Apache-2.0.txt" },
+  { component = "pyo3", version = "0.29.2", licence = "MIT OR Apache-2.0", source_url = "https://crates.io/crates/pyo3", notice_file = "cryptography-50.0.2/pyo3-0.29.2/LICENSE-MIT" },
+  { component = "pyo3-ffi", version = "0.29.2", licence = "MIT OR Apache-2.0", source_url = "https://crates.io/crates/pyo3-ffi", notice_file = "cryptography-50.0.2/pyo3-ffi-0.29.2/LICENSE-MIT" },
+  { component = "self_cell", version = "1.3.0", licence = "Apache-2.0 OR GPL-2.0-only", source_url = "https://crates.io/crates/self_cell", notice_file = "Apache-2.0.txt" },
+]
+
+[[bundled_native]]
+package = "psutil"
+files = "_psutil_.*\\.(?:so|pyd|dll)"
+component = "psutil native extension"
+licence = "BSD-3-Clause"
+source_url = "https://github.com/giampaolo/psutil"
+notice_file = "LICENSE"
 
 # Native libraries intentionally bundled in the rawpy and python-exiv2 wheels.
 # packaging/notices.py requires every native file owned by either distribution
@@ -62,10 +110,23 @@ source_url = "https://github.com/letmaik/rawpy"
 
 [[bundled_native]]
 package = "rawpy"
-files = "libraw.*\\.(?:dylib|dll|so(?:\\..*)?)"
+files = "(?:libraw.*\\.(?:dylib|dll|so(?:\\..*)?)|raw_r\\.dll)"
 component = "LibRaw"
 licence = "LGPL-2.1-only"
 source_url = "https://www.libraw.org/"
+
+[[bundled_native]]
+package = "rawpy"
+files = "vcomp140\\.dll"
+component = "Microsoft Visual C++ runtime"
+system_library = true
+
+[[bundled_native]]
+package = "rawpy"
+files = "libgomp-.*\\.so\\.1\\.0\\.0"
+component = "GCC OpenMP runtime"
+licence = "GPL-3.0-or-later WITH GCC-exception-3.1"
+source_url = "https://gcc.gnu.org/"
 
 [[bundled_native]]
 package = "rawpy"
@@ -101,6 +162,31 @@ files = "libexiv2.*\\.(?:dylib|dll|so(?:\\..*)?)"
 component = "Exiv2"
 licence = "GPL-2.0-or-later"
 source_url = "https://exiv2.org/"
+
+[[bundled_native]]
+package = "exiv2"
+files = "exiv2-[A-Fa-f0-9]+\\.dll"
+component = "Exiv2"
+licence = "GPL-2.0-or-later"
+source_url = "https://exiv2.org/"
+
+[[bundled_native]]
+package = "exiv2"
+files = "libcurl-[A-Fa-f0-9]+\\.dll"
+component = "libcurl"
+version = "8.10.1"
+licence = "curl"
+source_url = "https://curl.se/"
+notice_file = "curl.txt"
+embedded = [
+  { component = "OpenSSL", version = "3.3.2", licence = "Apache-2.0", source_url = "https://www.openssl.org/", notice_file = "Apache-2.0.txt" },
+]
+
+[[bundled_native]]
+package = "exiv2"
+files = "msvcp140-[A-Fa-f0-9]+\\.dll"
+component = "Microsoft Visual C++ runtime"
+system_library = true
 
 [[bundled_native]]
 package = "exiv2"

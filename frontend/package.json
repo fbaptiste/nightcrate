@@ -1,7 +1,7 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "0.55.0",
+  "version": "0.56.0",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
@@ -19,6 +19,10 @@
     "check:plate-solve": "node scripts/check-plate-solve.mjs",
     "check:mine-group": "node scripts/check-mine-group.mjs",
     "check:home-framing": "node scripts/check-home-framing.mjs",
+    "check:workspace": "node scripts/check-workspace-identity.mjs",
+    "check:startup": "node scripts/check-startup.mjs",
+    "check:lan": "node scripts/check-lan.mjs",
+    "check:drag-click": "node scripts/check-drag-click.mjs",
     "lint": "eslint .",
     "preview": "vite preview"
   },

@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from nightcrate.db.session import get_db
-from nightcrate.services import hips_tiles, thumbnails
+from nightcrate.services import hips_tiles, image_cache, thumbnails
 
 # Synthetic rendered bytes; cache tests patch ``hips_tiles.render`` and do not
 # decode this payload.
@@ -341,7 +341,7 @@ async def test_error_row_returns_error_during_backoff(fake_hips):
     assert fake_hips["calls"] == 0
 
 
-async def test_lru_eviction_drops_oldest(tmp_path):
+async def test_lru_eviction_drops_oldest(tmp_path, monkeypatch):
     """Set an impossibly small budget and verify the oldest row is dropped."""
     thumb_dir = tmp_path / "thumbnails"
     thumb_dir.mkdir(parents=True, exist_ok=True)
@@ -350,6 +350,10 @@ async def test_lru_eviction_drops_oldest(tmp_path):
     old_path.write_bytes(b"x" * 1000)
     new_path.write_bytes(b"x" * 1000)
 
+    async def budget():
+        return 1500
+
+    monkeypatch.setattr(image_cache, "current_budget", budget)
     async with get_db() as conn:
         await conn.execute(
             "INSERT INTO thumbnail_cache (dso_id, variant, width, height, "
@@ -723,10 +727,10 @@ async def test_sync_orphan_files_deletes_untracked(tmp_path):
 
         removed = await thumbnails.sync_orphan_files(conn)
 
-    assert removed == 3
+    assert removed == 1
     assert tracked.exists()
-    assert not orphan.exists()
-    assert not legacy_orphan.exists()
+    assert orphan.exists()
+    assert legacy_orphan.exists()
     assert not temporary.exists()
     assert other.exists()  # non-thumbnail files untouched
 

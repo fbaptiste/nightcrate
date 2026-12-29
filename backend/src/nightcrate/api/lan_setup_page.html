@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Set up NightCrate</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400..700&amp;display=swap" rel="stylesheet">
+  <style>
+    :root { color-scheme: light dark; font-family: "DM Sans", ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f5f4f2; color: #2c2c2c; }
+    main { width: min(680px, calc(100% - 28px)); margin: 32px auto; background: #ffffff; border: 1px solid #d9d7d2; border-radius: 18px; padding: 28px; box-shadow: 0 12px 36px rgba(20,20,24,.12); }
+    .brand { display: flex; gap: 10px; align-items: baseline; color: #2c2c2c; }
+    .brand b { font-size: 1.35rem; }
+    .brand span { color: #5c677a; }
+    h1 { font-size: 1.7rem; margin: 22px 0 6px; }
+    .lead { color: #536075; margin: 0 0 20px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid #d9e0e8; padding-bottom: 12px; }
+    .tabs button { appearance: none; border: 0; border-radius: 999px; padding: 8px 12px; background: #e8edf3; color: #27344b; font: inherit; cursor: pointer; }
+    .tabs button[aria-selected="true"] { background: #c07b2b; color: #ffffff; }
+    ol { padding-left: 0; margin: 22px 0; list-style: none; counter-reset: step; }
+    li { position: relative; padding: 5px 0 13px 38px; line-height: 1.45; counter-increment: step; }
+    li::before { content: counter(step); position: absolute; top: 4px; left: 0; width: 22px; height: 22px; border: 1.5px solid #c07b2b; border-radius: 50%; color: #c07b2b; display: grid; place-items: center; font-size: 12px; font-weight: 600; line-height: 1; }
+    .button { display: inline-block; border-radius: 9px; padding: 10px 15px; border: 1px solid #c07b2b; color: #a66116; background: transparent; font-weight: 650; text-decoration: none; cursor: pointer; font: inherit; }
+    .button.primary { background: #c07b2b; color: #ffffff; }
+    .fine, .tip { color: #5c677a; font-size: .9rem; line-height: 1.45; }
+    .route { border-left: 3px solid #c07b2b; padding: 2px 0 2px 12px; margin: 10px 0; }
+    .tip, .message { border-left: 4px solid #16867a; background: #e9f5f3; padding: 11px 13px; margin: 16px 0; }
+    .warning { border-left-color: #d97706; background: #fff5e6; }
+    [hidden] { display: none !important; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #1a1c20; color: #e2e0dd; } main { background: #24272c; border-color: #3a3d44; } .brand { color: #e2e0dd; } .lead, .fine, .brand span, .tip { color: #aaa7a2; } .tabs { border-color: #3a3d44; } .tabs button { background: #33363c; color: #e2e0dd; } .tabs button[aria-selected="true"], .button.primary { background: #d4993f; color: #1a1a1a; } .button { border-color: #d4993f; color: #d4993f; } li::before { border-color: #d4993f; color: #d4993f; } .tip, .message { background: #173c3a; } .warning { background: #3a2a1c; }
+    }
+  </style>
+</head>
+<body data-name="{name}" data-number="{number}" data-https-port="{https_port}" data-setup-port="{setup_port}" data-computer="{computer}">
+  <main>
+    <div class="brand"><b>NightCrate</b><span>on {computer}</span></div>
+    <section id="ready" hidden>
+      <h1>This device is already set up</h1>
+      <p class="lead">It already trusts NightCrate on this local network.</p>
+      <button class="button primary continue" type="button">Continue</button>
+    </section>
+    <section id="walkthrough">
+      <h1 id="heading">Set up this device</h1>
+      <p class="lead" id="lead">Once, so it can open NightCrate securely.</p>
+      <div class="tabs" role="tablist">
+        <button data-tab="ios" role="tab">iPhone and iPad</button>
+        <button data-tab="android" role="tab">Android</button>
+        <button data-tab="mac" role="tab">Mac</button>
+        <button data-tab="windows" role="tab">Windows</button>
+        <button data-tab="linux" role="tab">Linux</button>
+      </div>
+      <div id="safari" class="message warning" hidden>Open this page in Safari to download and install the NightCrate profile.</div>
+      <ol id="ios-steps" data-panel="ios">
+        <li><a class="button primary" href="/nightcrate.mobileconfig">Download certificate</a><div class="fine">Then tap <b>Allow</b>. If a blank window stays open, close it.</div></li>
+        <li>Open <b>Settings</b>, tap <b>Profile Downloaded</b>, then <b>Install</b>.</li>
+        <li>In <b>Settings → General → About → Certificate Trust Settings</b>, turn on <b>NightCrate</b>.</li>
+        <li>Come back here.</li>
+      </ol>
+      <ol id="android-steps" data-panel="android" hidden>
+        <li>Make sure this device has a screen lock (PIN, pattern or password).</li>
+        <li><a class="button primary" href="/nightcrate.crt">Download certificate</a><div class="fine">If your browser asks whether to keep <b>nightcrate.crt</b>, keep it.</div></li>
+        <li>Open the <b>Settings</b> app and follow the line for your device:
+          <div class="route"><b>Samsung</b><br>Security and privacy → More security settings → Install from device storage</div>
+          <div class="route"><b>Other Android devices</b><br>Security &amp; privacy → More security settings → Encryption &amp; credentials → Install a certificate</div>
+          <div class="fine">Can’t find it? Menu names vary. Search Settings for “certificate”.</div>
+        </li>
+        <li>Choose <b>CA certificate</b>, not “VPN &amp; app user certificate” or “Wi-Fi certificate”.</li>
+        <li>Tap <b>Install anyway</b>, then enter your PIN, pattern or password.</li>
+        <li>Open <b>Downloads</b> and select <b>nightcrate.crt</b>. Tap <b>Done</b> if you see it.</li>
+        <li><b>Only if you use Firefox:</b> in Firefox, open Settings → About Firefox and tap the Firefox logo five times. Go back to Settings → Secret Settings and turn on <b>Use third party CA certificates</b>.</li>
+        <li>Come back to this page and press <b>Continue</b>.</li>
+      </ol>
+      <ol id="mac-steps" data-panel="mac" hidden>
+        <li><a class="button primary" href="/nightcrate.crt">Download certificate</a></li>
+        <li>Open it in <b>Keychain Access</b>, in the login keychain.</li>
+        <li>Set Trust to <b>Always Trust</b>. Your Mac asks for your password. Firefox uses its own certificate store; enable its enterprise-roots setting.</li>
+        <li>Come back here.</li>
+      </ol>
+      <ol id="windows-steps" data-panel="windows" hidden>
+        <li><a class="button primary" href="/nightcrate.crt">Download certificate</a></li>
+        <li>Open it → <b>Install Certificate</b> → <b>Current User</b> → place it in <b>Trusted Root Certification Authorities</b>.</li>
+        <li>Confirm the warning. Chrome and Edge use it. In Firefox, enable the enterprise-roots setting.</li>
+        <li>Come back here.</li>
+      </ol>
+      <ol id="linux-steps" data-panel="linux" hidden>
+        <li><a class="button primary" href="/nightcrate.crt">Download certificate</a><div class="fine">You’ll usually find <b>nightcrate.crt</b> in Downloads.</div></li>
+        <li>Follow the steps for the browser you’ll use. Each keeps its own certificate list.
+          <div class="route"><b>Chrome, Chromium or Brave</b><br>Type <b>chrome://certificate-manager</b> in the address bar. Open Local certificates → Installed by you. Next to <b>Trusted Certificates</b>, click <b>Import</b> and select nightcrate.crt.</div>
+          <div class="route"><b>Firefox</b><br>Open Settings → Privacy &amp; Security → View Certificates → Authorities → <b>Import</b>. Select nightcrate.crt, tick <b>Trust this CA to identify websites</b> and click <b>OK</b>.</div>
+          <div class="fine">Can’t find it? Search your browser’s settings for “certificates”.</div>
+        </li>
+        <li>Come back to this page and press <b>Continue</b>.</li>
+      </ol>
+      <p id="number-tip" class="tip" hidden>Tip: reserving this computer’s address in your router keeps it fixed.</p>
+      <button class="button continue" type="button">Continue</button>
+      <p id="trust-error" class="message warning" hidden>This device doesn't trust NightCrate yet. Finish the steps above, then press Continue again.</p>
+    </section>
+  </main>
+  <script>
+    (() => {
+      const data = document.body.dataset;
+      const ua = navigator.userAgent;
+      const isIPad = /iPad/.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua));
+      const isIPhone = /iPhone|iPod/.test(ua);
+      const isIOS = isIPad || isIPhone;
+      // Large Android tablets request desktop sites, so they report "X11; Linux" without "Android".
+      const isAndroid = /Android/.test(ua) || (navigator.maxTouchPoints > 0 && /Linux/.test(ua));
+      const safari = /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
+      let tab = isIOS ? 'ios' : isAndroid ? 'android' : /Windows/.test(ua) ? 'windows' : /Linux/.test(ua) ? 'linux' : 'mac';
+      let via = 'number';
+      const chosen = () => via === 'name' ? data.name : data.number;
+      const trustUrl = () => `https://${chosen()}:${data.httpsPort}/api/lan/trust-check`;
+      const withTimeout = (url) => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 2000);
+        return fetch(url, {signal: controller.signal}).finally(() => clearTimeout(timeout));
+      };
+      function select(next) {
+        tab = next;
+        document.querySelectorAll('[data-tab]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.tab === tab)));
+        document.querySelectorAll('[data-panel]').forEach(panel => panel.hidden = panel.dataset.panel !== tab);
+        document.getElementById('safari').hidden = tab !== 'ios' || safari;
+        const label = tab === 'ios' ? (isIPad ? 'iPad' : isIPhone ? 'iPhone' : 'iPhone or iPad') : tab === 'android' ? 'Android device' : tab === 'windows' ? 'Windows PC' : tab === 'linux' ? 'Linux PC' : 'Mac';
+        document.getElementById('heading').textContent = `Set up this ${label}`;
+        document.getElementById('lead').textContent = tab === 'android' ? 'Once, so it can open NightCrate securely. The device needs a screen lock.' : 'Once, so it can open NightCrate securely.';
+      }
+      async function checkTrust() {
+        try { const response = await withTimeout(trustUrl()); return response.ok; }
+        catch (_) { return false; }
+      }
+      async function continueToApp() {
+        document.getElementById('trust-error').hidden = true;
+        if (await checkTrust()) location.href = `/continue?via=${via}`;
+        else document.getElementById('trust-error').hidden = false;
+      }
+      async function start() {
+        select(tab);
+        document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => select(button.dataset.tab)));
+        document.querySelectorAll('.continue').forEach(button => button.addEventListener('click', continueToApp));
+        if (data.name) {
+          try {
+            const response = await withTimeout(`http://${data.name}:${data.setupPort}/name-check`);
+            if (response.ok) via = 'name';
+          } catch (_) { via = 'number'; }
+        }
+        document.getElementById('number-tip').hidden = via !== 'number';
+        if (await checkTrust()) {
+          document.getElementById('walkthrough').hidden = true;
+          document.getElementById('ready').hidden = false;
+        }
+      }
+      start();
+    })();
+  </script>
+</body>
+</html>

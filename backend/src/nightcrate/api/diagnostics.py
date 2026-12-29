@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -88,7 +89,7 @@ class RequestTrackingMiddleware:
                     timestamp=start_time.isoformat(timespec="milliseconds"),
                     method=scope["method"],
                     path=path,
-                    query=scope.get("query_string", b"").decode(),
+                    query=_redact_query(scope.get("query_string", b"").decode()),
                     status_code=status_code,
                     duration_ms=round(duration_ms, 1),
                     activity=activity,
@@ -104,6 +105,11 @@ def _parse_activity_from_qs(qs: str) -> str | None:
 
             return unquote_plus(part[10:])
     return None
+
+
+def _redact_query(qs: str) -> str:
+    """Redact bearer-like token parameters before diagnostics retain them."""
+    return re.sub(r"(^|&)token=[^&]*", lambda match: f"{match.group(1)}token=…", qs)
 
 
 # ---------------------------------------------------------------------------

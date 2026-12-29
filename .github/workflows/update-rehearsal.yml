@@ -139,6 +139,13 @@ jobs:
           (cd packaging/shell && npx --no-install tauri build --bundles "${{ matrix.bundle }}" --config "$RUNNER_TEMP/tauri-test-config.json")
           cp -R packaging/build/backend "$RUNNER_TEMP/A-backend"
           cp -R packaging/shell/src-tauri/target/release/bundle "$RUNNER_TEMP/A-bundle"
+      - name: LAN self-test in the frozen backend
+        shell: bash
+        run: |
+          exe="$RUNNER_TEMP/A-backend/nightcrate-backend"
+          if [ "$RUNNER_OS" = "Windows" ]; then exe="$exe.exe"; fi
+          "$exe" --lan-selftest | tee "$RUNNER_TEMP/lan-selftest.txt"
+          grep -q LAN_SELFTEST_OK "$RUNNER_TEMP/lan-selftest.txt"
       - name: Build B (0.0.2) and bad-signature C
         shell: bash
         env:

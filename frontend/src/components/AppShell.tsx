@@ -81,12 +81,14 @@ import { useNotices } from "@/components/notices/useNotices";
 import { UpdateQuestionDialog } from "@/components/notices/UpdateQuestionDialog";
 import { useInstallFlow } from "@/components/notices/InstallUpdateDialog";
 import { AppToast } from "@/components/notices/AppToast";
-import { markVersionSeen, setCheckAutomatically } from "@/api/updates";
+import { fetchUpdates, markVersionSeen, setCheckAutomatically } from "@/api/updates";
 import { onDownloadSaved } from "@/lib/desktopShell";
 import { PageErrorBoundary } from "@/components/common/PageError";
+import { takeChangedNotice } from "@/lib/workspaceIdentity";
+import { useDeviceRole } from "@/lib/deviceRole";
 
-const DRAWER_WIDTH_OPEN = 220;
-const DRAWER_WIDTH_CLOSED = 52;
+export const DRAWER_WIDTH_OPEN = 220;
+export const DRAWER_WIDTH_CLOSED = 52;
 
 interface NavItem {
   to: string;
@@ -95,12 +97,14 @@ interface NavItem {
 }
 
 /** Home is pinned at the top and is NOT part of the drag-reorderable set. */
-const HOME_ITEM: NavItem = { to: "/", label: "Home", icon: <HomeIcon /> };
+// eslint-disable-next-line react-refresh/only-export-components -- the startup frame must reuse the shell's exact default navigation
+export const HOME_ITEM: NavItem = { to: "/", label: "Home", icon: <HomeIcon /> };
 
 /** Reorderable nav items in their default display order. The user's
  *  saved order (``settings.nav_order``) overrides this; unknown routes
  *  are filtered and newly-added routes appear at the end. */
-const REORDERABLE_ITEMS: NavItem[] = [
+// eslint-disable-next-line react-refresh/only-export-components -- the startup frame must reuse the shell's exact default navigation
+export const REORDERABLE_ITEMS: NavItem[] = [
   { to: "/tonight", label: "Tonight", icon: <NightsStayIcon /> },
   { to: "/planner", label: "Planner", icon: <StarsIcon /> },
   { to: "/weather", label: "Weather", icon: <WbSunnyIcon /> },
@@ -182,7 +186,33 @@ function resolvePageLabel(pathname: string): string | null {
   return match?.label ?? null;
 }
 
+type NoticeFlow = ReturnType<typeof useNotices>;
+type InstallFlow = ReturnType<typeof useInstallFlow>;
+
 export function AppShell() {
+  const deviceRole = useDeviceRole();
+  if (deviceRole === undefined) return null;
+  return deviceRole === "device" ? <DeviceAppShell /> : <HostAppShell />;
+}
+
+function HostAppShell() {
+  const installFlow = useInstallFlow();
+  const notices = useNotices(installFlow.start);
+  return <AppShellContent isDevice={false} notices={notices} installFlow={installFlow} />;
+}
+
+function DeviceAppShell() {
+  const query = useQuery({ queryKey: ["updates"], queryFn: fetchUpdates });
+  const installFlow = useInstallFlow();
+  const notices: NoticeFlow = {
+    status: query.data,
+    dismiss: async () => undefined,
+    refresh: async () => { await query.refetch(); },
+  };
+  return <AppShellContent isDevice notices={notices} installFlow={installFlow} />;
+}
+
+function AppShellContent({ isDevice, notices, installFlow }: { isDevice: boolean; notices: NoticeFlow; installFlow: InstallFlow }) {
   // Set a page-level activity label synchronously on route change so the
   // route component's initial queries get tagged. Child pages (like Image
   // Viewer) can still override with finer-grained action labels; the next
@@ -209,12 +239,17 @@ export function AppShell() {
     staleTime: 60_000,
   });
   const activeDbName = statusQuery.data?.active_db?.name;
-  const installFlow = useInstallFlow();
-  const notices = useNotices(installFlow.start);
   const [noticeAnchor, setNoticeAnchor] = useState<HTMLElement | null>(null);
   const [questionDismissed, setQuestionDismissed] = useState(false);
   const [downloadToast, setDownloadToast] = useState<string | null>(null);
   const [updatedToastVersion, setUpdatedToastVersion] = useState<string | null>(null);
+  const [workspaceChangedToast, setWorkspaceChangedToast] = useState<string | null>(() => {
+    const name = takeChangedNotice();
+    if (name === null) return null;
+    return name
+      ? `The workspace changed to “${name}” on another device.`
+      : "The workspace changed on another device.";
+  });
   const updateSeen = useRef<string | null>(null);
   const { settings, update } = useSettingsStore();
   const zoom = useDesktopZoom();
@@ -254,12 +289,13 @@ export function AppShell() {
   }), []);
 
   useEffect(() => {
+    if (isDevice) return;
     const from = notices.status?.updated_from;
     if (!from || updateSeen.current === from) return;
     updateSeen.current = from;
     setUpdatedToastVersion(notices.status?.current_version ?? null);
     void markVersionSeen();
-  }, [notices.status?.current_version, notices.status?.updated_from]);
+  }, [isDevice, notices.status?.current_version, notices.status?.updated_from]);
 
   // Resolve the user's saved nav order. Re-normalized every render so a
   // fresh settings hydrate (or a new nav item added in a future version)
@@ -452,9 +488,9 @@ export function AppShell() {
       </Box>
 
       <ActivityConsole open={activityOpen} onClose={() => setActivityOpen(false)} />
-      <NoticesPanel anchorEl={noticeAnchor} drawerWidth={drawerWidth} status={notices.status} onClose={() => setNoticeAnchor(null)} onDismiss={(id, action) => void notices.dismiss(id, action)} onInstall={(notice) => { setNoticeAnchor(null); void installFlow.start(notice); }} />
+      <NoticesPanel anchorEl={noticeAnchor} drawerWidth={drawerWidth} status={notices.status} device={isDevice} onClose={() => setNoticeAnchor(null)} onDismiss={(id, action) => void notices.dismiss(id, action)} onInstall={(notice) => { if (isDevice) return; setNoticeAnchor(null); void installFlow.start(notice); }} />
       <UpdateQuestionDialog
-        open={notices.status?.check_automatically === null && !questionDismissed}
+        open={!isDevice && notices.status?.check_automatically === null && !questionDismissed}
         onDismiss={() => setQuestionDismissed(true)}
         onAnswer={(answer) => {
           void setCheckAutomatically(answer).then((status) => {
@@ -473,6 +509,11 @@ export function AppShell() {
         onClose={() => setUpdatedToastVersion(null)}
       />
       <AppToast message={downloadToast} left={drawerWidth + 16} onClose={() => setDownloadToast(null)} />
+      <AppToast
+        message={workspaceChangedToast}
+        left={drawerWidth + 16}
+        onClose={() => setWorkspaceChangedToast(null)}
+      />
       <WandToast
         id={wandToast?.id ?? 0}
         message={wandToast?.message ?? null}

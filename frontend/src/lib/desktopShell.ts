@@ -50,6 +50,12 @@ export async function installUpdate(
   }
 }
 
+export async function restartApp(token: string): Promise<void> {
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (!invoke) throw new Error("The desktop restart bridge is unavailable.");
+  await invoke("restart_app", { token });
+}
+
 export function onDownloadSaved(cb: (path: string) => void): () => void {
   let active = true;
   let unlisten: Unlisten | undefined;

@@ -28,7 +28,7 @@ from nightcrate.api.project_solve_models import (
 from nightcrate.core.app_config import get_projects_root
 from nightcrate.core.config import get_settings
 from nightcrate.core.tasks import settle
-from nightcrate.db.session import get_db
+from nightcrate.db.session import get_db, workspace_identity
 from nightcrate.services import fits_io, solve_operations
 from nightcrate.services.dso_type_groups import group_for_raw_type
 from nightcrate.services.image_annotation_models import WcsParams
@@ -48,7 +48,7 @@ router = APIRouter(prefix="/api/projects", tags=["Projects"])
 
 _VALID_VARIANTS = set(VARIANT_SIZES.keys())
 _CATALOG_ID_BATCH_SIZE = 500
-_project_solve_locks: dict[int, asyncio.Lock] = {}
+_project_solve_locks: dict[tuple[str | None, int], asyncio.Lock] = {}
 
 _DSO_COLUMNS = (
     "d.active, d.primary_designation, d.obj_type, d.ra_deg, d.dec_deg,"
@@ -466,7 +466,7 @@ async def _create_solve_claimed(
                 ),
             ) from exc
 
-        lock = _project_solve_locks.setdefault(project_id, asyncio.Lock())
+        lock = _project_solve_locks.setdefault((workspace_identity(), project_id), asyncio.Lock())
         new_generation: Path | None = None
         committed = False
         async with lock:
@@ -734,7 +734,7 @@ async def set_object_main(
 
 @router.delete("/{project_id}/solve", status_code=204)
 async def delete_solve(project_id: int) -> None:
-    lock = _project_solve_locks.setdefault(project_id, asyncio.Lock())
+    lock = _project_solve_locks.setdefault((workspace_identity(), project_id), asyncio.Lock())
     async with lock:
         async with get_db() as conn:
             await get_or_404(conn, "project", project_id, "Project")

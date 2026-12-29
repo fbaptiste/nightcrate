@@ -38,9 +38,12 @@ import CatalogsAdminSection from "@/components/dso/CatalogsAdminSection";
 import CachesAdminSection from "@/components/admin/CachesAdminSection";
 import StarCatalogAdminSection from "@/components/admin/StarCatalogAdminSection";
 import { UpdatesAdminSection } from "@/components/admin/UpdatesAdminSection";
+import { LanAdminSection } from "@/components/admin/LanAdminSection";
 import BackToPlateSolve from "@/components/common/BackToPlateSolve";
 import { useLocation } from "react-router-dom";
 import { WorkspaceProblemDialog } from "@/components/workspace/WorkspaceProblemScreen";
+import { useDeviceRole } from "@/lib/deviceRole";
+import { errorText } from "@/lib/errorText";
 
 function formatBytes(bytes: number | null): string {
   if (bytes === null) return "unknown";
@@ -132,7 +135,7 @@ function CreateDbDialog({
         window.location.reload();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Operation failed.");
+      setError(errorText(err, "Operation failed."));
       setSubmitting(false);
     }
   };
@@ -465,6 +468,7 @@ function DatabaseSection({ status, onMutate }: DatabaseSectionProps) {
 
 export function AdminPage() {
   const location = useLocation();
+  const deviceRole = useDeviceRole();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reseeding, setReseeding] = useState(false);
   const [reseedResult, setReseedResult] = useState<ReseedResult | null>(null);
@@ -501,7 +505,7 @@ export function AdminPage() {
           return;
         }
       }
-      setErrorMsg(err instanceof Error ? err.message : "Operation failed.");
+      setErrorMsg(errorText(err, "Operation failed."));
     }
   };
 
@@ -549,6 +553,8 @@ export function AdminPage() {
       </Paper>
 
       <UpdatesAdminSection />
+
+      {deviceRole === "host" && <LanAdminSection />}
 
       <Typography variant="h6" sx={{ mb: 1 }}>
         Workspace Management

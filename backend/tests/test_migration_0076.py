@@ -84,6 +84,9 @@ def test_legacy_file_times_are_relabelled_without_changing_other_fields(pre_migr
             assert unchanged.pop("date_obs_source") == expected_source
             original = dict(before[frame_id])
             original.pop("date_obs_source")
+            # A trigger moves this one whenever a row is updated.
+            unchanged.pop("updated_at")
+            original.pop("updated_at")
             assert unchanged == original
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

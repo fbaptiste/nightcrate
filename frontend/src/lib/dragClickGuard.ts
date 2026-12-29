@@ -9,21 +9,46 @@
  * with a white flash (v0.54.0 Mac check; diagnosed by Codex). This listener
  * runs alongside dnd-kit's (stopPropagation doesn't stop other listeners on
  * the same node) for a slightly longer window.
+ *
+ * The guard also ends itself. dnd-kit calls neither onDragEnd nor
+ * onDragCancel when a touch is cancelled (the browser takes it for a scroll)
+ * before React has rendered the drag's start, which a slower tablet does
+ * often. Relying on those callbacks left every sidebar link dead (Samsung
+ * tablet, 2026-12-29).
  */
 export function createDragClickGuard(target: Document = document) {
-  let cancel: ((event: Event) => void) | null = null;
+  let remove: (() => void) | null = null;
+  let timer: number | undefined;
+
+  const stop = () => {
+    if (remove && timer === undefined) timer = window.setTimeout(() => remove?.(), 60);
+  };
+
   return {
     start(): void {
-      if (cancel) return;
-      cancel = (event: Event) => event.preventDefault();
-      target.addEventListener("click", cancel, true);
+      remove?.();
+      const cancelClick = (event: Event) => event.preventDefault();
+      // Another finger's release doesn't end the drag.
+      const onPointerEnd = (event: PointerEvent) => {
+        if (event.isPrimary) stop();
+      };
+      const onPointerDown = (event: PointerEvent) => {
+        if (event.isPrimary) remove?.();
+      };
+      target.addEventListener("click", cancelClick, true);
+      target.addEventListener("pointerup", onPointerEnd, true);
+      target.addEventListener("pointercancel", onPointerEnd, true);
+      target.addEventListener("pointerdown", onPointerDown, true);
+      remove = () => {
+        window.clearTimeout(timer);
+        timer = undefined;
+        remove = null;
+        target.removeEventListener("click", cancelClick, true);
+        target.removeEventListener("pointerup", onPointerEnd, true);
+        target.removeEventListener("pointercancel", onPointerEnd, true);
+        target.removeEventListener("pointerdown", onPointerDown, true);
+      };
     },
-    stop(): void {
-      const listener = cancel;
-      cancel = null;
-      if (listener) {
-        window.setTimeout(() => target.removeEventListener("click", listener, true), 60);
-      }
-    },
+    stop,
   };
 }

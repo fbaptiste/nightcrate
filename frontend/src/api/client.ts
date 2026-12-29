@@ -1,3 +1,9 @@
+import {
+  CHANGED_KEY,
+  knownIdentity,
+  noteIdentity,
+} from "@/lib/workspaceIdentity";
+
 const BASE = "/api";
 
 // ---------------------------------------------------------------------------
@@ -50,7 +56,10 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
   if (_activity) {
     headers.set("X-Activity", sanitizeActivityLabel(_activity));
   }
+  const identity = knownIdentity();
+  if (identity) headers.set("X-NightCrate-Workspace", identity);
   const res = await fetch(`${BASE}${path}`, { ...options, headers });
+  noteIdentity(res.headers.get("X-NightCrate-Workspace"));
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText);
     let detail: unknown = text;
@@ -64,6 +73,33 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
       } catch {
         // Keep non-JSON response text as the detail.
       }
+    }
+    if (
+      res.status === 409 &&
+      typeof detail === "object" &&
+      detail !== null &&
+      "code" in detail &&
+      detail.code === "workspace_changed"
+    ) {
+      const workspaceName =
+        "workspace_name" in detail && typeof detail.workspace_name === "string"
+          ? detail.workspace_name
+          : "";
+      try {
+        sessionStorage.setItem(CHANGED_KEY, workspaceName);
+      } catch {
+        // Reload still protects the stale page when storage is unavailable.
+      }
+      window.location.reload();
+    }
+    if (
+      res.status === 401 &&
+      typeof detail === "object" &&
+      detail !== null &&
+      "code" in detail &&
+      (detail.code === "not_paired" || detail.code === "forgotten")
+    ) {
+      window.location.reload();
     }
     throw new ApiError(text || `HTTP ${res.status}`, res.status, detail);
   }

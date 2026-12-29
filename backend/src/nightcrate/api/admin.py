@@ -12,7 +12,12 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from nightcrate.api.app_activity import admit_work
+from nightcrate.api.app_activity import (
+    RunningActivity,
+    _resolve_activity,
+    admit_work,
+    running_kinds,
+)
 from nightcrate.api.catalog_choice_models import OptionalCatalogStatus, RemovalPreview
 from nightcrate.core import app_config, runtime
 from nightcrate.core.app_config import (
@@ -21,10 +26,15 @@ from nightcrate.core.app_config import (
     save_config,
     workspace_db_path,
 )
+from nightcrate.core.compute import set_gpu_enabled
+from nightcrate.core.config import get_settings
 from nightcrate.db.session import (
+    active_db_path_or_none,
+    adopt_workspace,
     get_db_path,
-    set_db_path,
-    set_workspace_problem,
+    pin_workspace,
+    workspace_identity_for,
+    workspace_in_use,
     workspace_problem,
 )
 from nightcrate.db.workspace_upgrade import (
@@ -37,9 +47,8 @@ from nightcrate.services import catalog_progress, raw_support
 router = APIRouter(prefix="/api/admin", tags=["Administration"])
 logger = logging.getLogger("nightcrate.api.admin")
 
-_CATALOG_DATABASE_CONFLICT = (
-    "A catalog update is running. Wait for it to finish before changing databases."
-)
+_CATALOG_DATABASE_CONFLICT = "a catalog update"
+_DATABASE_CHANGE_LOCK = asyncio.Lock()
 
 
 # ---------------------------------------------------------------------------
@@ -81,11 +90,37 @@ def _clear_planner_visibility_cache() -> None:
     planner_visibility.default_cache.clear()
 
 
-def _guard_catalog_database_change() -> None:
-    """Reject database mutations while an active catalog action owns its DB."""
-    snapshot = catalog_progress.snapshot()
-    if snapshot is not None and snapshot["outcome"] is None:
-        raise HTTPException(status_code=409, detail=_CATALOG_DATABASE_CONFLICT)
+async def _guard_database_change() -> None:
+    """Admit one database change without yielding on the passing path."""
+    running = running_kinds()
+    extra: RunningActivity | None = None
+    if runtime.admitted_work > 1:
+        extra = RunningActivity(kind="other", label="another task that has just started")
+    elif _DATABASE_CHANGE_LOCK.locked():
+        extra = RunningActivity(kind="workspace_change", label="another workspace change")
+    if running or extra is not None:
+        resolved = await _resolve_activity(running)
+        for item in resolved:
+            if item.kind == "scan":
+                item.label = f"a scan in “{item.label}”" if item.label else "a scan"
+            elif item.kind == "frame_analysis":
+                item.label = "frame analysis"
+            elif item.kind == "plate_solve":
+                item.label = "a plate solve"
+            elif item.kind == "catalog":
+                item.label = _CATALOG_DATABASE_CONFLICT
+            elif item.kind == "star_catalog":
+                item.label = "star-catalog work"
+        if extra is not None:
+            resolved.append(extra)
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "work_running",
+                "running": [item.model_dump() for item in resolved],
+            },
+        )
+    await _DATABASE_CHANGE_LOCK.acquire()
 
 
 def _db_size(workspace_path: str) -> int | None:
@@ -151,17 +186,13 @@ async def _rehydrate_caches_for_active_db() -> dict[str, int]:
 
     thumbs_rehydrated = thumbs_orphans = thumbs_total = 0
     try:
-        from nightcrate.services.thumbnails import (
-            rehydrate_from_disk as rehydrate_thumbnails,
-        )
-        from nightcrate.services.thumbnails import (
-            sync_orphan_files as sync_thumbnail_orphans,
-        )
+        from nightcrate.services.thumbnails import reconcile as reconcile_thumbnails
 
         async with get_db() as conn:
             conn.row_factory = aiosqlite.Row
-            thumbs_rehydrated = await rehydrate_thumbnails(conn)
-            thumbs_orphans = await sync_thumbnail_orphans(conn)
+            result = await reconcile_thumbnails(conn)
+            thumbs_rehydrated = result.rehydrated
+            thumbs_orphans = result.orphans_removed
             cur = await conn.execute("SELECT COUNT(*) AS n FROM thumbnail_cache")
             row = await cur.fetchone()
             thumbs_total = int(row["n"]) if row else 0
@@ -172,17 +203,13 @@ async def _rehydrate_caches_for_active_db() -> dict[str, int]:
 
     tiles_rehydrated = tiles_orphans = tiles_total = 0
     try:
-        from nightcrate.services.sky_tile_cache import (
-            rehydrate_from_disk as rehydrate_sky_tiles,
-        )
-        from nightcrate.services.sky_tile_cache import (
-            sync_orphan_files as sync_sky_tile_orphans,
-        )
+        from nightcrate.services.sky_tile_cache import reconcile as reconcile_sky_tiles
 
         async with get_db() as conn:
             conn.row_factory = aiosqlite.Row
-            tiles_rehydrated = await rehydrate_sky_tiles(conn)
-            tiles_orphans = await sync_sky_tile_orphans(conn)
+            result = await reconcile_sky_tiles(conn)
+            tiles_rehydrated = result.rehydrated
+            tiles_orphans = result.orphans_removed
             cur = await conn.execute("SELECT COUNT(*) AS n FROM sky_tile_cache")
             row = await cur.fetchone()
             tiles_total = int(row["n"]) if row else 0
@@ -207,9 +234,10 @@ async def _rehydrate_caches_for_active_db() -> dict[str, int]:
 @router.get("/info")
 async def admin_info() -> dict:
     """Return read-only application info."""
-    from nightcrate.core.app_config import get_active_workspace, get_projects_root
+    from nightcrate.core.app_config import get_projects_root
 
-    workspace = get_active_workspace()
+    db_path = active_db_path_or_none()
+    workspace = db_path.parent if db_path is not None else None
     projects_root = get_projects_root()
     return {
         "config_file": str(app_config.CONFIG_PATH),
@@ -265,7 +293,11 @@ async def admin_status() -> dict:
         )
 
     return {
-        "db_configured": config.db_configured and workspace_problem() is None,
+        "db_configured": (
+            config.db_configured
+            and active_db_path_or_none() is not None
+            and workspace_problem() is None
+        ),
         "active_db": active_db_info,
         "known_databases": known_databases,
     }
@@ -274,98 +306,112 @@ async def admin_status() -> dict:
 @router.post("/database/create", dependencies=[Depends(admit_work)])
 async def create_database(req: CreateDatabaseRequest) -> dict:
     """Create a new workspace folder with a database inside it."""
-    _guard_catalog_database_change()
-    ws = Path(req.path)
-    db_path = workspace_db_path(ws)
-
-    if db_path.exists():
-        raise HTTPException(status_code=400, detail=f"Workspace already exists: {req.path}")
-
-    ws.mkdir(parents=True, exist_ok=True)
+    guarded = False
     try:
-        _initialize_database(db_path, req.name)
-    except WorkspaceRefused as exc:
-        raise _refused_response(exc) from exc
+        await _guard_database_change()
+        guarded = True
+        ws = Path(req.path)
+        db_path = workspace_db_path(ws)
 
-    config = load_config()
-    config.databases[req.path] = DatabaseEntry(name=req.name)
-    save_config(config)
+        if db_path.exists():
+            raise HTTPException(status_code=400, detail=f"Workspace already exists: {req.path}")
 
-    return {
-        "path": req.path,
-        "name": req.name,
-        "size_bytes": _db_size(req.path),
-        "available": True,
-    }
+        ws.mkdir(parents=True, exist_ok=True)
+        try:
+            _initialize_database(db_path, req.name)
+        except WorkspaceRefused as exc:
+            raise _refused_response(exc) from exc
+
+        config = load_config()
+        config.databases[req.path] = DatabaseEntry(name=req.name)
+        save_config(config)
+
+        return {
+            "path": req.path,
+            "name": req.name,
+            "size_bytes": _db_size(req.path),
+            "available": True,
+        }
+    finally:
+        if guarded:
+            _DATABASE_CHANGE_LOCK.release()
 
 
 @router.post("/database/add", dependencies=[Depends(admit_work)])
 async def add_existing_database(req: CreateDatabaseRequest) -> dict:
     """Register an existing workspace folder in the config."""
-    _guard_catalog_database_change()
-    ws = Path(req.path)
-    db_path = workspace_db_path(ws)
+    guarded = False
+    try:
+        await _guard_database_change()
+        guarded = True
+        ws = Path(req.path)
+        db_path = workspace_db_path(ws)
 
-    if not db_path.is_file():
-        raise HTTPException(
-            status_code=400,
-            detail=f"No nightcrate.db found in: {req.path}",
-        )
+        if not db_path.is_file():
+            raise HTTPException(
+                status_code=400,
+                detail=f"No nightcrate.db found in: {req.path}",
+            )
 
-    config = load_config()
-    if req.path in config.databases:
-        raise HTTPException(status_code=409, detail=f"Workspace already registered: {req.path}")
+        config = load_config()
+        if req.path in config.databases:
+            raise HTTPException(status_code=409, detail=f"Workspace already registered: {req.path}")
 
-    config.databases[req.path] = DatabaseEntry(name=req.name)
-    save_config(config)
+        config.databases[req.path] = DatabaseEntry(name=req.name)
+        save_config(config)
 
-    return {
-        "path": req.path,
-        "name": req.name,
-        "size_bytes": _db_size(req.path),
-        "available": True,
-    }
+        return {
+            "path": req.path,
+            "name": req.name,
+            "size_bytes": _db_size(req.path),
+            "available": True,
+        }
+    finally:
+        if guarded:
+            _DATABASE_CHANGE_LOCK.release()
 
 
 @router.post("/database/activate", dependencies=[Depends(admit_work)])
 async def activate_database(req: ActivateDatabaseRequest) -> dict:
     """Activate a known workspace, running migrations and seed loader first."""
-    _guard_catalog_database_change()
-    config = load_config()
-
-    if req.path not in config.databases:
-        raise HTTPException(status_code=400, detail=f"Path not in known workspaces: {req.path}")
-
-    db_path = workspace_db_path(Path(req.path))
-    if not db_path.is_file():
-        raise HTTPException(status_code=400, detail=f"Database not found in workspace: {req.path}")
-
-    entry = config.databases[req.path]
+    guarded = False
     try:
-        _initialize_database(db_path, entry.name)
-    except WorkspaceRefused as exc:
-        raise _refused_response(exc) from exc
+        await _guard_database_change()
+        guarded = True
+        config = load_config()
 
-    config.active_db = req.path
-    save_config(config)
+        if req.path not in config.databases:
+            raise HTTPException(status_code=400, detail=f"Path not in known workspaces: {req.path}")
 
-    # Hot-swap the runtime database path
-    set_db_path(db_path)
-    set_workspace_problem(None)
-    _clear_planner_visibility_cache()
+        db_path = workspace_db_path(Path(req.path))
+        if not db_path.is_file():
+            raise HTTPException(
+                status_code=400, detail=f"Database not found in workspace: {req.path}"
+            )
 
-    # Re-index the on-disk thumbnail + sky-tile caches into the newly-
-    # active DB so the user doesn't pay a CDS re-fetch cost for tiles
-    # they already have on disk.
-    await _rehydrate_caches_for_active_db()
+        entry = config.databases[req.path]
+        try:
+            _initialize_database(db_path, entry.name)
+        except WorkspaceRefused as exc:
+            raise _refused_response(exc) from exc
 
-    size = _db_size(req.path)
-    return {
-        "path": req.path,
-        "name": entry.name,
-        "available": True,
-        "size_bytes": size,
-    }
+        config.active_db = req.path
+        save_config(config)
+        adopt_workspace(db_path)
+        pin_workspace()
+        _clear_planner_visibility_cache()
+        set_gpu_enabled((await get_settings()).gpu_acceleration)
+        await _rehydrate_caches_for_active_db()
+
+        return {
+            "path": req.path,
+            "name": entry.name,
+            "available": True,
+            "size_bytes": _db_size(req.path),
+        }
+    finally:
+        if guarded:
+            _DATABASE_CHANGE_LOCK.release()
 
 
 @router.post("/database/setup", dependencies=[Depends(admit_work)])
@@ -374,46 +420,47 @@ async def setup_database(req: CreateDatabaseRequest) -> dict:
 
     Returns 409 if a database is already configured.
     """
-    _guard_catalog_database_change()
-    config = load_config()
-    if config.db_configured and workspace_problem() is None:
-        raise HTTPException(
-            status_code=409, detail="A database is already configured. Use activate instead."
-        )
-
-    ws = Path(req.path)
-    db_path = workspace_db_path(ws)
-
-    if db_path.exists():
-        raise HTTPException(status_code=400, detail=f"Workspace already exists: {req.path}")
-
-    ws.mkdir(parents=True, exist_ok=True)
+    guarded = False
     try:
-        _initialize_database(db_path, req.name)
-    except WorkspaceRefused as exc:
-        raise _refused_response(exc) from exc
+        await _guard_database_change()
+        guarded = True
+        config = load_config()
+        if config.db_configured and workspace_problem() is None:
+            raise HTTPException(
+                status_code=409, detail="A database is already configured. Use activate instead."
+            )
 
-    config = load_config()
-    config.databases[req.path] = DatabaseEntry(name=req.name)
-    config.active_db = req.path
-    save_config(config)
+        ws = Path(req.path)
+        db_path = workspace_db_path(ws)
 
-    # Hot-swap the runtime database path
-    set_db_path(db_path)
-    set_workspace_problem(None)
-    _clear_planner_visibility_cache()
+        if db_path.exists():
+            raise HTTPException(status_code=400, detail=f"Workspace already exists: {req.path}")
 
-    # Re-index the on-disk thumbnail + sky-tile caches into the newly-
-    # active DB so the user doesn't pay a CDS re-fetch cost for tiles
-    # they already have on disk.
-    await _rehydrate_caches_for_active_db()
+        ws.mkdir(parents=True, exist_ok=True)
+        try:
+            _initialize_database(db_path, req.name)
+        except WorkspaceRefused as exc:
+            raise _refused_response(exc) from exc
 
-    return {
-        "path": req.path,
-        "name": req.name,
-        "size_bytes": _db_size(req.path),
-        "available": True,
-    }
+        config = load_config()
+        config.databases[req.path] = DatabaseEntry(name=req.name)
+        config.active_db = req.path
+        save_config(config)
+        adopt_workspace(db_path)
+        pin_workspace()
+        _clear_planner_visibility_cache()
+        set_gpu_enabled((await get_settings()).gpu_acceleration)
+        await _rehydrate_caches_for_active_db()
+
+        return {
+            "path": req.path,
+            "name": req.name,
+            "size_bytes": _db_size(req.path),
+            "available": True,
+        }
+    finally:
+        if guarded:
+            _DATABASE_CHANGE_LOCK.release()
 
 
 def _folder_holds(folder: Path, path: Path) -> bool:
@@ -446,43 +493,70 @@ async def remove_database(
     """Remove a workspace from the known list, optionally deleting the folder."""
     import shutil
 
-    config = load_config()
+    guarded = False
+    try:
+        if delete_file:
+            await _guard_database_change()
+            guarded = True
 
-    if config.active_db == req.path:
-        raise HTTPException(
-            status_code=400, detail="Cannot remove the active workspace. Activate another first."
-        )
+        config = load_config()
 
-    if req.path not in config.databases:
-        raise HTTPException(status_code=400, detail=f"Path not in known workspaces: {req.path}")
+        if config.active_db == req.path:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot remove the active workspace. Activate another first.",
+            )
 
-    if delete_file:
-        # Deleting the folder deletes everything in it, so it must not hold
-        # another known workspace, least of all the active one.
-        folder = Path(req.path)
-        workspaces = {path: entry.name for path, entry in config.databases.items()}
-        if config.active_db is not None:
-            workspaces.setdefault(config.active_db, "")
-        for other, name in workspaces.items():
-            if other != req.path and _folder_holds(folder, Path(other)):
+        if req.path not in config.databases:
+            raise HTTPException(status_code=400, detail=f"Path not in known workspaces: {req.path}")
+
+        if delete_file:
+            # Deleting the folder deletes everything in it, so it must not hold
+            # another known workspace, least of all the active one.
+            folder = Path(req.path)
+            workspaces = {path: entry.name for path, entry in config.databases.items()}
+            if config.active_db is not None:
+                workspaces.setdefault(config.active_db, "")
+            for other, name in workspaces.items():
+                if other != req.path and _folder_holds(folder, Path(other)):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"This folder also holds the workspace \u201c{name or other}\u201d"
+                            f" ({other}). Remove that workspace first, or remove this one"
+                            " without deleting its folder."
+                        ),
+                    )
+
+            identity = workspace_identity_for(workspace_db_path(folder))
+            if workspace_in_use(identity):
                 raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"This folder also holds the workspace \u201c{name or other}\u201d"
-                        f" ({other}). Remove that workspace first, or remove this one"
-                        " without deleting its folder."
-                    ),
+                    status_code=409,
+                    detail={
+                        "code": "work_running",
+                        "running": [{"kind": "other", "label": "work in that workspace"}],
+                    },
                 )
 
-    del config.databases[req.path]
-    save_config(config)
+        if delete_file:
+            ws = Path(req.path)
+            if ws.is_dir():
+                try:
+                    shutil.rmtree(ws)
+                except OSError as exc:
+                    logger.warning("[workspace] couldn't delete folder %s: %s", ws, exc)
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"NightCrate couldn't delete the workspace folder: {exc}",
+                    ) from exc
 
-    if delete_file:
-        ws = Path(req.path)
-        if ws.is_dir():
-            shutil.rmtree(ws, ignore_errors=True)
+        del config.databases[req.path]
+        save_config(config)
 
-    return {"ok": True}
+        return {"ok": True}
+    finally:
+        if guarded:
+            _DATABASE_CHANGE_LOCK.release()
 
 
 class CreateFolderRequest(BaseModel):
@@ -509,8 +583,7 @@ async def reseed_equipment() -> dict:
     Inserts new seed rows, updates unchanged seed rows with new CSV data,
     and skips user-modified rows. Returns a summary of what changed.
     """
-    config = load_config()
-    if not config.db_configured:
+    if not load_config().db_configured or active_db_path_or_none() is None:
         raise HTTPException(status_code=400, detail="No database is configured")
 
     db_path = get_db_path()
@@ -585,8 +658,7 @@ def _run_loader(force: bool):
     from nightcrate.catalog_loader import load_catalogs
     from nightcrate.catalog_loader.registry import user_catalogs_root
 
-    config = load_config()
-    if not config.db_configured:
+    if not load_config().db_configured or active_db_path_or_none() is None:
         raise HTTPException(status_code=400, detail="No database is configured")
 
     db_path = get_db_path()
@@ -607,7 +679,7 @@ def _start_catalog_action(action: str, *, source: str | None = None) -> str:
 
 
 def _require_configured_database() -> None:
-    if not load_config().db_configured:
+    if not load_config().db_configured or active_db_path_or_none() is None:
         raise HTTPException(status_code=400, detail="No database is configured")
 
 
@@ -1260,7 +1332,6 @@ async def reindex_image_caches() -> dict:
     process boot, but this endpoint lets the user trigger it explicitly
     without restarting the backend.
     """
-    config = load_config()
-    if not config.db_configured:
+    if not load_config().db_configured or active_db_path_or_none() is None:
         raise HTTPException(status_code=400, detail="No database is configured")
     return await _rehydrate_caches_for_active_db()

@@ -3,18 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from pathlib import Path
 
 import aiosqlite
 
 from nightcrate.core import app_config
+from nightcrate.core.config import read_settings_at
+from nightcrate.db import session
+
+logger = logging.getLogger("nightcrate.image_cache")
+
 
 # Publication, eviction, clearing, reconciliation, and orphan sweeping all
 # mutate the same on-disk budget. Rendering deliberately happens outside this
 # lock in the two cache services.
 lock = asyncio.Lock()
 _generation = 0
+_physical_total_bytes: int | None = None
+_physical_total_root: Path | None = None
+_budget_revision = 0
+_budget_cache_key: tuple[str | None, int] | None = None
+_budget_cache_value: int | None = None
 
 
 # These patterns define the files NightCrate owns in the two cache directories.
@@ -116,63 +127,142 @@ def is_cache_owned_filename(filename: str, kind: str) -> bool:
     raise ValueError(f"Unknown image-cache kind: {kind}")
 
 
-async def evict_lru_locked(conn: aiosqlite.Connection, max_bytes: int) -> int:
-    """Evict the combined LRU while the caller holds :data:`lock`."""
-    cursor = await conn.execute(
-        """
-        SELECT cache_kind, id, file_path, bytes, last_access_at
-        FROM (
-            SELECT 'thumbnail' AS cache_kind, id, file_path, bytes, last_access_at
-            FROM thumbnail_cache
-            UNION ALL
-            SELECT 'sky_tile' AS cache_kind, id, file_path, bytes, last_access_at
-            FROM sky_tile_cache
-        )
-        ORDER BY last_access_at ASC, cache_kind ASC, id ASC
-        """
-    )
-    rows = await cursor.fetchall()
-    total = sum(int(row["bytes"]) for row in rows)
-    evicted = 0
-    for row in rows:
+def _physical_files(kind: str | None = None) -> list[tuple[Path, str, int, float]]:
+    files: list[tuple[Path, str, int, float]] = []
+    kinds = (kind,) if kind is not None else ("thumbnail", "sky_tile")
+    for cache_kind in kinds:
+        directory = cache_dir(cache_kind)
+        if not directory.is_dir():
+            continue
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_file() or not is_cache_owned_filename(entry.name, cache_kind):
+                continue
+            try:
+                stat = entry.stat()
+            except OSError:
+                continue
+            files.append((entry, cache_kind, stat.st_size, stat.st_mtime))
+    return files
+
+
+def rebuild_physical_total() -> int:
+    global _physical_total_bytes, _physical_total_root
+    _physical_total_bytes = sum(item[2] for item in _physical_files())
+    _physical_total_root = app_config.APP_DIR
+    return _physical_total_bytes
+
+
+def physical_total() -> int:
+    if _physical_total_bytes is None or _physical_total_root != app_config.APP_DIR:
+        return rebuild_physical_total()
+    return _physical_total_bytes
+
+
+def note_file_written(path: Path, previous_size: int | None) -> None:
+    global _physical_total_bytes
+    if _physical_total_bytes is None or _physical_total_root != app_config.APP_DIR:
+        rebuild_physical_total()
+        return
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return
+    _physical_total_bytes += size - (previous_size or 0)
+
+
+def note_file_removed(size: int) -> None:
+    global _physical_total_bytes
+    if _physical_total_root != app_config.APP_DIR:
+        rebuild_physical_total()
+        return
+    if _physical_total_bytes is not None:
+        _physical_total_bytes = max(0, _physical_total_bytes - size)
+
+
+def budget_changed() -> None:
+    global _budget_revision
+    _budget_revision += 1
+
+
+async def current_budget() -> int | None:
+    """Read and validate the active workspace's shared image-cache budget."""
+    global _budget_cache_key, _budget_cache_value
+    for _attempt in range(3):
+        before = (session.active_identity(), session.active_db_path(), _budget_revision)
+        identity, db_path, revision = before
+        if db_path is None:
+            logger.debug("[cache] eviction skipped: no active workspace")
+            return None
+        cache_key = (identity, revision)
+        if cache_key == _budget_cache_key:
+            return _budget_cache_value
+        try:
+            settings = await read_settings_at(db_path)
+        except Exception:  # noqa: BLE001 — cache eviction is non-critical
+            logger.debug("[cache] eviction skipped: settings unreadable", exc_info=True)
+            return None
+        after = (session.active_identity(), session.active_db_path(), _budget_revision)
+        if before != after:
+            continue
+        value = settings.thumbnail_cache_max_mb * 1024 * 1024
+        _budget_cache_key = cache_key
+        _budget_cache_value = value
+        return value
+    logger.debug("[cache] eviction skipped: active workspace kept changing")
+    return None
+
+
+async def evict_lru_locked(conn: aiosqlite.Connection) -> int:
+    """Evict physical files oldest-first while the caller holds :data:`lock`."""
+    max_bytes = await current_budget()
+    if max_bytes is None or physical_total() <= max_bytes:
+        return 0
+
+    files = sorted(_physical_files(), key=lambda item: (item[3], str(item[0])))
+    removed: list[tuple[str, str]] = []
+    total = physical_total()
+    for path, kind, size, _mtime in files:
         if total <= max_bytes:
             break
-        path = resolve_path(str(row["file_path"]), str(row["cache_kind"]))
-        if path is not None:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                # Keep metadata when the corresponding file could not be
-                # removed; another entry may still bring the budget down.
-                continue
-        table = "thumbnail_cache" if row["cache_kind"] == "thumbnail" else "sky_tile_cache"
-        await conn.execute(f"DELETE FROM {table} WHERE id = ?", (row["id"],))  # nosec B608
-        total -= int(row["bytes"])
-        evicted += 1
-    await conn.commit()
-    return evicted
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        note_file_removed(size)
+        total -= size
+        removed.append((kind, path.name))
+
+    removed_by_kind: dict[str, set[str]] = {"thumbnail": set(), "sky_tile": set()}
+    for kind, filename in removed:
+        removed_by_kind[kind].add(filename)
+    for kind, filenames in removed_by_kind.items():
+        if not filenames:
+            continue
+        table = "thumbnail_cache" if kind == "thumbnail" else "sky_tile_cache"
+        cursor = await conn.execute(f"SELECT id, file_path FROM {table}")  # nosec B608
+        for row in await cursor.fetchall():
+            path = resolve_path(str(row["file_path"]), kind)
+            if path is not None and path.name in filenames:
+                await conn.execute(f"DELETE FROM {table} WHERE id = ?", (row["id"],))  # nosec B608
+    if removed:
+        await conn.commit()
+    return len(removed)
+
+
+def physical_stats(kind: str | None = None) -> tuple[int, int]:
+    files = _physical_files(kind)
+    return len(files), sum(item[2] for item in files)
 
 
 async def combined_stats(conn: aiosqlite.Connection, *, max_bytes: int) -> dict[str, int]:
-    """Return indexed usage for both rendered-image caches."""
-    cursor = await conn.execute(
-        """
-        SELECT COALESCE(SUM(cnt), 0) AS cnt, COALESCE(SUM(total), 0) AS total
-        FROM (
-            SELECT COUNT(*) AS cnt, COALESCE(SUM(bytes), 0) AS total
-            FROM thumbnail_cache
-            UNION ALL
-            SELECT COUNT(*) AS cnt, COALESCE(SUM(bytes), 0) AS total
-            FROM sky_tile_cache
-        )
-        """
-    )
-    row = await cursor.fetchone()
-    return {
-        "total_bytes": int(row["total"]) if row else 0,
-        "row_count": int(row["cnt"]) if row else 0,
-        "max_bytes": max_bytes,
-    }
+    """Return physical usage for both rendered-image caches."""
+    del conn
+    count, total = physical_stats()
+    return {"total_bytes": total, "row_count": count, "max_bytes": max_bytes}
 
 
 async def clear_all(conn: aiosqlite.Connection) -> int:
@@ -183,7 +273,8 @@ async def clear_all(conn: aiosqlite.Connection) -> int:
             cursor = await conn.execute(f"SELECT file_path FROM {table}")  # nosec B608
             for row in await cursor.fetchall():
                 if path := resolve_path(str(row["file_path"]), kind):
-                    paths.add(path)
+                    if is_cache_owned_filename(path.name, kind):
+                        paths.add(path)
 
             directory = cache_dir(kind)
             if not directory.is_dir():
@@ -196,9 +287,13 @@ async def clear_all(conn: aiosqlite.Connection) -> int:
 
         deleted = 0
         for path in sorted(paths):
-            existed = path.exists()
-            path.unlink(missing_ok=True)
-            deleted += int(existed)
+            try:
+                size = path.stat().st_size
+                path.unlink()
+            except OSError:
+                continue
+            note_file_removed(size)
+            deleted += 1
         await conn.execute("DELETE FROM thumbnail_cache")
         await conn.execute("DELETE FROM sky_tile_cache")
         await conn.commit()

@@ -203,6 +203,9 @@ v0.55.0. The spec is
     demosaic packs, and a test asserts both flags are `False`).
   - `exiv2` (python-exiv2) for metadata. `pyexiv2` was rejected: its Mac
     wheel loads a Homebrew library from a fixed path.
+  - **The Linux installed app omits both libraries** (Fred, 2026-11-22),
+    because Exiv2's Linux wheel bundles OpenSSL 1.1.1k under a licence that
+    conflicts with the GPL. Linux source runs keep raw files.
   - Only `raw_io` and `raw_support` touch them; `raw_support.problem()`
     gives the plain reason "Raw files can't be read on this computer".
   - Orientation is listed, never applied. Raw metadata is read-only.
@@ -328,6 +331,26 @@ v0.55.0. The spec is
 
 ## The Home page
 
+- **Nothing is ever blank while the backend starts** (v0.56.0). The wait
+  after a start was the backend's own start-up, about 2.3 s on a typical
+  workspace, plus health retries that backed off to 3 s. `/api/home`
+  itself takes about 30 ms.
+  - **`index.html`** puts a static "NightCrate is starting…" frame
+    (inline styles, `prefers-color-scheme`) **inside a child of `#root`**
+    (`#startup-frame`). React replaces it on mount. Styles on `#root`
+    itself outlive the mount: a `display: flex` there squeezed the whole
+    app into a narrow column. `check:startup` asserts that `#root` stays
+    bare.
+  - **`StartingView`** (router-free, no queries) mirrors AppShell's drawer,
+    and shows Home's skeleton on `/`, until `/api/health` answers.
+  - **Health polling** is every 300 ms for a minute, then every second
+    (`lib/startup.ts`).
+  - **`HomeSkeleton`** (the date from the browser's clock, every heading,
+    a "Loading…" row per section) is shown while `/api/home` is pending.
+    It uses the loaded page's layout, so nothing jumps.
+  - The cache upkeep stays before the first answer. Moving it after
+    start-up was dropped in plan review: "index ready" gates don't stop
+    a thumbnail already being published.
 - **One summary request, then one request per forecast row.**
   - `GET /api/home` (`api/home.py`, aggregation in `services/home.py`) is
     cheap and refetched on every visit (`staleTime` 0), so edits elsewhere
@@ -402,6 +425,10 @@ v0.55.0. The spec is
 
 ## Tablet and LAN behavior
 
+- **Two different things share the word "LAN".** `make dev-lan` (below) is
+  the unauthenticated developer path. **LAN mode** (v0.56.0, "LAN mode"
+  section) is the user feature: pairing and NightCrate's own
+  certificate, in the installed app and `make start` only.
 - `make dev-lan` exposes **both** backend and frontend on the LAN. The backend
   has no authentication and widens CORS; this is opt-in for a trusted network.
 - Vite prefers `frontend/.certs/{cert,key}.pem` (mkcert), otherwise uses
@@ -991,12 +1018,18 @@ Design: [v0.46.0 spec](superpowers/specs/2026-11-04-v0.46.0-design.md) and its
 - **Browser caching:**
   - project images are served `no-store`, because `FileResponse` sends no
     304s;
-  - URLs carry `ws` (a token renewed by every `set_db_path`) and, for
-    thumbnails, `v`. They exist only so an open page notices a change; the
-    server ignores both.
+  - URLs carry `ws` (a token renewed by every activation) and, for
+    thumbnails, `v`. They are cache-busters only, and the server ignores
+    them.
+  - **Since v0.56.0, URLs that name workspace data also carry `wsid`,**
+    the stable workspace identity (`lib/workspaceIdentity.ts`
+    `withWorkspaceId`). The server refuses a mismatch with 409
+    (`api/workspace_pin.py`). `wsid` also gives each workspace its own URL,
+    so a day-cached solve image can't show in the wrong workspace. URLs
+    naming only files or sky positions (`imageUrl`, `previewUrl`,
+    `regionCropUrl`, `skyTileUrl`) don't carry it.
   - Caching forever was considered during plan review and dropped: it
-    needed version checks, workspace lifetimes and per-request workspace
-    pinning.
+    needed version checks and workspace lifetimes.
 - **Crops (framings):**
   - **Shape:**
     - every frame is 4:3 in real pixels, stored as fractions of the source
@@ -2425,9 +2458,35 @@ archived in [imaging-quality-model.md](archive/imaging-quality-model.md).
   keeps its images. Thumbnails and planner cells share one budget, one lock
   (publication, eviction, clearing, reconciliation and the sweep) and one
   "Clear All", which also deletes recognized cache files without a row and
-  leaves unknown files alone. The startup sweep runs only after a
-  reconciliation with no unresolved errors. A render that started before a
-  clear never publishes after it.
+  leaves unknown files alone. A render that started before a clear never
+  publishes after it.
+- **The cache folders are shared by every workspace; the files on disk are
+  the shared record** (v0.56.0). Each workspace's table is only its lookup.
+  Before v0.56.0, switching to B deleted cached pictures of objects only A
+  had, which then failed to come back offline.
+  - **`reconcile()`** holds the lock across the re-index and the sweep. A
+    failed re-index never sweeps.
+  - **The sweep** deletes only NightCrate's own `.tmp` files and retired
+    variants. Never "not in this workspace's table".
+  - **A hit** touches the file's `mtime` before any database await, so the
+    file's time is its last use by any workspace.
+  - **Eviction and statistics are physical:** every recognised file in
+    both folders, oldest `mtime` first. Victims are unlinked in one
+    synchronous step, then the caller's rows are deleted. Another
+    workspace's row for a removed file is dropped by its next lookup,
+    which refetches.
+  - **The running physical total follows the file system,** not SQLite:
+    it is adjusted right after `os.replace` and `unlink`, even if the row
+    write then fails.
+  - **The budget is read, never passed or published:**
+    `current_budget()` reads the active (unpinned) workspace's stored
+    `thumbnail_cache_max_mb`. It is cached against the active identity
+    and a revision that settings saves bump, and validated against a
+    switch during the read. With no active workspace, or an unreadable
+    one, eviction is skipped. A captured or published value raised
+    ordering races in plan review (rounds 5–8). The cache-clear endpoints
+    write only `thumbnail_cache_generation`, so a clear can't restore an
+    old limit.
 - Diagnostics middleware records requests. Use `X-Activity` for fetch and
   `_activity` for image URLs; keep an image's activity label stable from file
   open so cache busting does not split request groups.
@@ -2478,6 +2537,40 @@ these are the constraints and traps found while building it.
   `get_db_path()` raises `WorkspaceUnavailable`, which becomes a 409, and
   code that read `config.active_db` itself uses `active_db_path_or_none()`.
   New database openers must use one of the two.
+- **Every request is pinned to one workspace** (v0.56.0,
+  `api/workspace_pin.py`, `db/session.py`). A switch mid-request used to
+  write or delete files in the other workspace's folder.
+  - The middleware sets a `ContextVar` pin (path, key, identity).
+    `get_db_path()`, `workspace_key()`, `get_projects_root()`, `get_db()`
+    and `get_settings()` read it. `asyncio.create_task` and `to_thread`
+    copy it, so background work finishes in its own workspace.
+  - **Only `active_identity()` and `active_db_path()` ignore the pin**
+    (the cache budget uses them). Never read `config.json` for the active
+    workspace in request code.
+  - **`adopt_workspace()`** sets path, key, identity and the cleared
+    problem in one step; activation and setup then re-pin. Calling
+    `set_db_path` and then clearing the problem pinned `db_path=None`.
+  - **Identity:** the SHA-256 of the folder path and the first
+    `_yoyo_migration.applied_at_utc`. It is stable across restarts, and
+    differs for a new workspace in the same folder. Every response carries
+    `X-NightCrate-Workspace`, except an unpaired device's minimal health
+    answer; a request carrying a different identity, as a header or `wsid`,
+    gets `409 workspace_changed`. The page then reloads with a one-line
+    notice. Requests without it are allowed.
+  - **Memory keyed by database ids** (weather cooldowns and locks, solve
+    locks, the thumbnail and sky-tile in-flight, gate and backoff maps) is
+    keyed by `(workspace_identity(), …)`, not cleared.
+- **A switch is refused while work runs** (`_guard_database_change`,
+  `api/admin.py`), for create, add, activate and setup:
+  - `running_kinds()`;
+  - `admitted_work > 1` (admitted, not yet claimed);
+  - a second concurrent change.
+
+  Frame analysis counts as running for 20 s after its last batch, because
+  the browser drives the batches. The passing path from the guard to
+  `adopt_workspace` contains no `await`, so no work can be admitted
+  between the check and the switch. `running_activity()`, which awaits,
+  runs only when refusing.
 - **`with sqlite3.connect(...) as conn` doesn't close the connection.** Use
   `contextlib.closing`. On Windows an open connection blocks `os.replace`
   of the database, so a backup or a restore would fail.
@@ -2549,11 +2642,13 @@ these are the constraints and traps found while building it.
     GPU call then kills the process;
   - on Linux it rewrites RPATHs, so the frozen files' hashes differ from
     their wheels' `RECORD` entries;
-  - `freeze.py` lists `rawpy` and `exiv2` explicitly, so their native
-    libraries are bundled. The shell self-test calls
-    `POST /api/admin/raw-check` (`raw_support.self_check`), which
-    decodes an in-memory DNG and reads its EXIF, and fails the build if
-    raw files don't work. `/api/health` reports `raw_files`;
+  - `freeze.py` bundles `rawpy` and `exiv2` on macOS and Windows. On Linux
+    it excludes both, and `check_build.py` rejects a frozen build containing
+    either package or its libraries. The shell self-test calls
+    `POST /api/admin/raw-check` (`raw_support.self_check`): Linux expects
+    exactly "Raw files can't be read on this computer"; elsewhere it expects
+    `available` after decoding an in-memory DNG and reading its EXIF.
+    `/api/health` reports `raw_files`;
   - its interpreter leaves SIGPIPE at the default, unlike standard
     Python. A force-quit shell closes the backend's stdin and stdout
     together, and the backend died logging "Shutting down", leaving its
@@ -2592,7 +2687,10 @@ these are the constraints and traps found while building it.
   - dnd-kit stops the click that ends a drag from propagating but doesn't
     cancel it, so a sortable link navigates by itself: a full page load.
     `lib/dragClickGuard.ts` cancels it (the sidebar is the only sortable
-    list with links);
+    list with links). The guard must end itself: dnd-kit calls neither
+    `onDragEnd` nor `onDragCancel` when a touch is cancelled before React
+    renders the drag's start, which left every sidebar link dead on a
+    tablet (v0.56.0; `check:drag-click`);
   - `<main>` is `position: relative`, or an absolutely positioned hidden
     element escapes it and the whole window scrolls;
   - "Use My Location": on macOS, WebKit fetches a location for a page
@@ -2711,7 +2809,9 @@ these are the constraints and traps found while building it.
 
     These showed only on CI as "Event loop is closed" annotations (PR #34).
 - **Test hooks**, read only when set: `NIGHTCRATE_TEST_STARTUP_DELAY`,
-  `NIGHTCRATE_TEST_BUSY_POOL` and `NIGHTCRATE_TEST_BASE_PORT` (backend);
+  `NIGHTCRATE_TEST_BUSY_POOL`, `NIGHTCRATE_TEST_BASE_PORT` and
+  `NIGHTCRATE_TEST_LAN_NAMES` (fixed LAN names, since CI runners have no
+  private address) (backend);
   the `NIGHTCRATE_TEST_*` compile-time options (shell), which
   `release.yml` refuses in release builds.
 - **Licences:** `packaging/notices.py` inventories every native file the
@@ -2725,9 +2825,155 @@ these are the constraints and traps found while building it.
   wheels' own licence files. Vendor builds are treated the same: GNU
   releases are numbered X.Y.0, so scipy's GCC 14.2.1 (a gcc-toolset
   snapshot) has no upstream source to attach.
+  - The Linux build runs `apt-get upgrade` before building. The runner
+    image can lag Ubuntu's updates, and once Ubuntu supersedes a version
+    it stops serving that version's source, so the notices can't ship
+    it. Gstreamer's 2026-11-18 security update failed a v0.56.0 build
+    this way.
+  - Every licence the policy selects needs its text in
+    `packaging/licence-texts/`. `fetch_licence_texts.py` derives the list
+    from the policy. v0.55.0's installers were never built on GitHub, so
+    their missing rules and texts showed up only in v0.56.0's builds.
 - **App icon:** the source drawing is `packaging/shell/app-icon.svg`;
   `npx tauri icon app-icon.svg` in `packaging/shell` regenerates the set;
   keep only the seven desktop files already in `src-tauri/icons/` and delete
   the mobile and Windows Store sizes it also writes.
   `frontend/public/favicon.svg` is the same drawing cropped to the rounded
   square.
+
+## LAN mode
+
+v0.56.0. The design is in the spec
+(`docs/superpowers/specs/2026-11-22-v0.56.0-lan-mode-design.md`). These are
+the constraints and the traps found while building it.
+
+- **Three doors, one app.** `serve.py` runs the loopback door unchanged,
+  plus, when `APP_DIR/lan/settings.json` has it on:
+  - an **HTTPS door** for paired devices: the same app, wrapped in
+    `serve_lan.DoorMarker`;
+  - a **setup door:** plain HTTP, a separate small Starlette app
+    (`api/lan_setup_app.py`) that physically can't serve the API.
+
+  Which door served a request is the scope key
+  `services/lan/runtime.DOOR_SCOPE_KEY`, set by the server, never by
+  anything a client sends. `make dev` opens neither LAN door, and
+  `runtime.available` is false there.
+- **`CoordinatedServer` owns signals and the lifespan.** The extra
+  servers never call `serve()`.
+  - They start only after the app's lifespan succeeds. Each first gets
+    `config.load()` and `lifespan = config.lifespan_class(config)`, which
+    `_serve` would normally do; calling `startup()` directly otherwise
+    fails. Each extra's failure is isolated and recorded in
+    `door_problems`.
+  - Shutdown stops admission everywhere first: listeners closed, and
+    `connection.shutdown()` on every server. Then the extras drain
+    concurrently, then the app's cleanup runs.
+  - `handle_exit` forwards `should_exit` and `force_exit`. With LAN open,
+    the shell-EOF deadline is 14 s, under the shell's 15 s `STOP_TIMEOUT`.
+- **Access rules for the HTTPS door,** in order (`api/lan_access.py`):
+  1. **Host:** a certificate name or address with the port, else 400.
+  2. **Origin:** on unsafe methods it must be `https://` plus the host,
+     else 403.
+  3. **Pairing:** a valid `nightcrate_device` cookie, else 401
+     `not_paired` or `forgotten`. Public: the page and its assets,
+     `/api/health` (answered as just `{"status": "ok"}` for an unpaired
+     client, because the full answer can include a workspace problem's
+     paths), and `/api/lan/pair`, `/device-status` and `/trust-check`.
+  4. **Host-only (403):** everything else under `/api/lan/`, non-GET
+     `/api/updates/`, and `/api/app/install-*`.
+
+  The loopback door's `_ExactHostMiddleware` passes LAN-door scopes through.
+- **Pairing** (`services/lan/pairing.py`):
+  - codes are 6 characters from a 32-symbol alphabet, valid once, for
+    10 minutes, with 5 tries; more than 20 failures in 10 minutes closes
+    pairing until a new code;
+  - codes travel only in request bodies, because diagnostics record query
+    strings (and redact `token`);
+  - the cookie is `HttpOnly; Secure; SameSite=Strict`, 400 days, renewed
+    when `last_used_at` is written, at most hourly. `devices.json` stores
+    only a SHA-256 of the secret;
+  - re-pairing under a name whose entry sits on an old number replaces
+    that entry;
+  - forgotten devices are kept 90 days, so their page can say why.
+- **Certificates** (`services/lan/certs.py`):
+  - **the authority:** P-256, 10 years; basic constraints `ca`,
+    `path_length=0`; name constraints (DNS `local` and the private
+    ranges), critical;
+  - **the server certificate:** P-256, 397 days (Apple's 825-day limit
+    applies to every TLS server certificate; its 398-day one only to
+    preinstalled roots);
+  - **both need SKI/AKI,** and the server certificate needs `ca=False`
+    and `digitalSignature`. Python 3.13+'s default context
+    (`VERIFY_X509_STRICT`) rejects a server certificate without an
+    Authority Key Identifier, and so may strict devices. The sandboxed
+    run skipped the handshake tests that would have shown it; run them
+    outside the sandbox;
+  - **both start a day early** (`CLOCK_ALLOWANCE`), so a device whose clock
+    runs behind the computer's accepts a new one. The total lifetimes stay
+    at 10 years and 397 days;
+  - **common names are cut to 64 bytes,** the X.509 limit, which
+    `cryptography` enforces. Devices check the full names in the alternative
+    names, never this label;
+  - **a server certificate the current authority didn't sign is replaced,**
+    even when its names and dates are fine. Those are read from the
+    certificate itself, not from a separate record;
+  - **an unreadable existing authority is never overwritten:** the doors
+    stay closed, and Admin says so. Deleting `APP_DIR/lan/` starts over.
+- **Addresses:**
+  - `services/lan/addresses.py`: interface addresses come from psutil,
+    filtered to the permitted ranges; the primary one comes from a UDP
+    `connect` (nothing sent);
+  - a computer name with non-ASCII characters is left out, since a
+    certificate can't hold it. Devices then use the number;
+  - the QR code and Admin show the primary number first;
+  - the setup page checks the `.local` name and uses it when it resolves;
+  - `watch_addresses` re-issues the server certificate and calls
+    `load_cert_chain` on uvicorn's live `config.ssl` within a minute of a
+    change, with no restart. One failed check never ends the watch, and a
+    failed watcher never blocks shutdown;
+  - recording a change only feeds Admin's notice, so a failed save never
+    keeps NightCrate or its doors from starting.
+- **Changing `devices.json` or `settings.json`** goes through the store's
+  `update_devices` and `update_settings`, never a load followed by a save:
+  - the plain loaders return an empty default when a file can't be read, and
+    saving that would erase every paired device. The update functions wait
+    out a brief lock, then raise (Admin says nothing was changed), and keep a
+    damaged file as `<name>.unreadable-*.json`;
+  - each holds a thread lock for the whole read, change and save, in one
+    worker call. An asyncio lock isn't enough: cancelling a request releases
+    it while the worker is still writing, which once let a forgotten device
+    come back.
+- **Failed requests are shown through `lib/errorText.ts`.** `ApiError.message`
+  is the raw response body, so showing it puts JSON on screen when the
+  server's detail is structured.
+- **The setup page detects iPads by `Macintosh` plus touch.** iPhone user
+  agents contain "like Mac OS X", so `/Mac OS X/` with touch matched
+  iPhones.
+- **Linux plus touch counts as Android.** Samsung Internet (10.1" and
+  larger) and Chrome (premium tablets) request desktop sites, so they report
+  `X11; Linux` without `Android`. A Samsung tablet got the Mac steps in
+  Fred's acceptance test (2026-12-29). Linux without touch gets the Linux
+  steps, so a Linux laptop with a touchscreen opens on Android and needs the
+  Linux tab. `lib/deviceName.ts` has the same rules.
+- **The frontend gate** is `lib/startup.ts` `startupView(health,
+  device)`. Nothing protected, such as thumbnail stats, settings or the
+  router, runs until it says `app`, so an unpaired device never loops on
+  401s. Paired devices see update notices as information only, and none of
+  the host-only actions.
+- **Restart** (Admin, installed app): the frontend reserves through the
+  install reservation, which refuses while work runs. The shell's
+  `restart_app` then takes the barrier, stops the backend and calls
+  `app.restart()`. Install and restart share one `LifecycleGuard`.
+- **Licence notices:** `cryptography`'s single native file embeds OpenSSL
+  and Rust crates.
+  - Its `[[bundled_native]]` rule lists them under `embedded`, with
+    versions, and stores each crate's own licence file under
+    `packaging/licence-texts/cryptography-50.0.2/`.
+  - `reviewed_version = "50.0.2"` makes the notices check fail on any
+    upgrade, until the list is reviewed again.
+  - Build-only and proc-macro crates aren't listed.
+- **Tests:**
+  - the socket, handshake and subprocess tests skip only when binding is
+    denied (sandbox), and run in review;
+  - helper threads are daemons, stopped in `finally`: one failing test
+    once kept the interpreter alive.

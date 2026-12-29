@@ -32,6 +32,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -47,7 +48,13 @@ from nightcrate.core import app_config, child_processes
 from nightcrate.core.compute import effective_worker_count
 from nightcrate.core.config import get_settings
 from nightcrate.core.tasks import drain_task_map
-from nightcrate.db.session import get_db, workspace_key
+from nightcrate.db.session import (
+    create_workspace_task,
+    get_db,
+    lease_workspace,
+    workspace_identity,
+    workspace_key,
+)
 from nightcrate.services import ingest_progress
 from nightcrate.services.catalog_thumbnail import (
     DEFAULT_MAX_PX,
@@ -180,6 +187,8 @@ _active_ingest_project_id: int | None = None
 # quality columns, so it need not queue behind a folder re-scan (and vice versa).
 # Each is still single-flight against itself.
 _ANALYZE_LOCK = asyncio.Lock()
+ANALYZE_GRACE_S = 20.0
+_last_analyze_batch_end: float | None = None
 
 # Bound concurrent thumbnail renders so a grid drawing many cells can't stampede
 # the loader (each render still reads a file). Renders run in a thread; results
@@ -1464,10 +1473,14 @@ async def catalog_analyze(
     could not be read — so a file on an unmounted volume is reported once rather
     than retried on every subsequent run.
     """
+    global _last_analyze_batch_end
     if _ANALYZE_LOCK.locked():
         raise HTTPException(status_code=409, detail="A frame analysis is already running")
-    async with _ANALYZE_LOCK:
-        return await _run_analyze(project_id, body)
+    try:
+        async with _ANALYZE_LOCK:
+            return await _run_analyze(project_id, body)
+    finally:
+        _last_analyze_batch_end = time.monotonic()
 
 
 async def _run_analyze(project_id: int, body: QualityAnalyzeRequest) -> QualityAnalyzeResult:
@@ -2014,18 +2027,19 @@ async def _background_thumbnail_wrapper(
     source_path: str,
     max_px: int,
 ) -> None:
-    try:
-        await _refresh_thumbnail(cache_path, digest, source_path, max_px)
-    except Exception as exc:  # noqa: BLE001 - refresh failures preserve the older file
-        logger.info(
-            "%s background thumbnail refresh failed for %s: %s",
-            _LOG_PREFIX,
-            source_path,
-            exc,
-        )
-    finally:
-        if _thumbnail_in_flight.get(cache_path) is asyncio.current_task():
-            _thumbnail_in_flight.pop(cache_path, None)
+    with lease_workspace(workspace_identity()):
+        try:
+            await _refresh_thumbnail(cache_path, digest, source_path, max_px)
+        except Exception as exc:  # noqa: BLE001 - refresh failures preserve the older file
+            logger.info(
+                "%s background thumbnail refresh failed for %s: %s",
+                _LOG_PREFIX,
+                source_path,
+                exc,
+            )
+        finally:
+            if _thumbnail_in_flight.get(cache_path) is asyncio.current_task():
+                _thumbnail_in_flight.pop(cache_path, None)
 
 
 def _refresh_thumbnail_in_background(
@@ -2036,7 +2050,7 @@ def _refresh_thumbnail_in_background(
 ) -> None:
     if cache_path in _thumbnail_in_flight:
         return
-    task = asyncio.create_task(
+    task = create_workspace_task(
         _background_thumbnail_wrapper(cache_path, digest, source_path, max_px)
     )
     _thumbnail_in_flight[cache_path] = task

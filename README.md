@@ -209,6 +209,9 @@ before upgrading it. On Windows, if the
 installer itself fails after it starts, download the installer from the release
 page and run it.
 
+On another device, the update notice tells you to install the update on the
+computer running NightCrate.
+
 ### Where your data lives
 
 Workspaces are the folders you chose. App settings, catalogs and caches live in
@@ -228,6 +231,40 @@ Admin → App Info shows both folders. Uninstalling NightCrate leaves your
 workspaces and the app-data folder in place. NightCrate and a copy run from
 source share the app-data folder. Only one can run at a time.
 
+### Use NightCrate on other devices
+
+Phones, tablets and other computers at home can use NightCrate in their browser.
+It is off by default. Turn on "Allow other devices on my network" in Admin →
+Other devices. NightCrate then needs a restart. In the installed app, press
+"Restart now". From source (`make start`), stop NightCrate and start it again.
+
+Set up each device once:
+
+1. Press "Add a device", then scan the QR code. On another computer, type the
+   address shown instead.
+2. Follow the page's steps to trust NightCrate's certificate. Use Safari on an
+   iPhone or iPad. Android needs a screen lock. Firefox needs its own setting.
+3. Type the 6-character code shown on the computer. It works once, for 10
+   minutes.
+
+Paired devices can do everything except install updates, change Other devices,
+or pair and forget devices. Settings are shared, so a change on one device
+applies to all. "Forget" signs that device out at once.
+
+Devices using the computer's name keep working if your router gives the computer
+a new address. Devices using the number must pair again, but can skip the
+certificate steps. Optionally, reserve the computer's address in your router to
+avoid this.
+
+Your firewall may ask once whether NightCrate can accept connections. Allow it.
+On a Mac, it may ask again after an update.
+
+Set up devices on your own home network. On a shared or public network, someone
+could swap the certificate during setup.
+
+To start over, quit NightCrate and delete the `lan` folder inside the app-data
+folder. Every device must then be set up again.
+
 ### Update signing
 
 If the project's update-signing key is ever lost, every installed copy will
@@ -238,10 +275,15 @@ need the next installer downloaded by hand, once.
 Prerequisites: Python 3.14, [uv](https://docs.astral.sh/uv/), Node 22.12+.
 [ASTAP](https://www.hnsky.org/astap.htm) is an optional alternative plate solver
 and uses its separately installed star database. Intel Macs also need Xcode
-Command Line Tools for source-built dependencies (`xcode-select --install`).
+Command Line Tools for source-built dependencies (`xcode-select --install`), and
+since v0.56.0 a Rust toolchain and OpenSSL, because `cryptography` publishes no
+Intel Mac build. Intel Macs aren't tested.
 Camera raw files need `rawpy` and `exiv2`, which publish no Intel Mac builds
-(`rawpy`) and need macOS 14 (`exiv2`). Elsewhere NightCrate runs with raw files
-turned off; colour FITS and XISF subs still work.
+(`rawpy`) and need macOS 14 (`exiv2`). The Linux installed app has raw files off
+because Exiv2's Linux build bundles an OpenSSL whose licence conflicts with the
+GPL; running from source on Linux keeps them. Elsewhere NightCrate runs with raw
+files turned off when those libraries are unavailable; colour FITS and XISF subs
+still work.
 
 ```bash
 make install    # install backend/frontend dependencies from the lockfiles
@@ -279,17 +321,20 @@ and Linux.
 
 ## Access model
 
-NightCrate trusts the local user and has no authentication. Normal `make dev`
-binds the backend to localhost. The file browser can access paths permitted to
-the process; this is not a shared or publicly hosted service.
+NightCrate trusts the person using the computer. It has no user accounts or
+passwords. The file browser can access paths permitted to the NightCrate process;
+this is not a publicly hosted service.
 
-The installed app is local-only. It serves only `127.0.0.1` and rejects
-requests for other host names.
+The computer's own NightCrate window uses only `127.0.0.1`. Other devices are
+refused unless "Allow other devices on my network" is on and the device is
+paired. Normal `make dev` binds the backend to localhost and never allows other
+devices in. The installed app and `make start` can allow paired devices.
 
-`make dev-lan` enables HTTPS tablet access on a trusted LAN and exposes **both**
-servers on the network, with permissive backend CORS. Do not use it on an
-untrusted/shared network. Vite uses `frontend/.certs/{cert,key}.pem` if available,
-otherwise a self-signed certificate. Never commit certificates or databases.
+`make dev-lan` still enables HTTPS tablet access on a trusted LAN. It exposes
+both development servers on the network without pairing, with permissive backend
+CORS. Do not use it on an untrusted or shared network. Vite uses
+`frontend/.certs/{cert,key}.pem` if available, otherwise a self-signed
+certificate. Never commit certificates or databases.
 
 ## License
 
@@ -343,10 +388,15 @@ Libraries and data sources used by NightCrate:
 | [Exiv2](https://exiv2.org/) (bundled with python-exiv2) | GPL-2.0-or-later | Copyright (C) 2004-2024 Exiv2 authors |
 | [JasPer](https://jasper-software.github.io/jasper/), [libjpeg-turbo](https://libjpeg-turbo.org/), [Little CMS](https://www.littlecms.com/) (bundled with rawpy) | JasPer-2.0; BSD-3-Clause, IJG and Zlib; MIT | Their authors; the installed app's notices carry each full licence |
 | [inih and INIReader](https://github.com/benhoyt/inih), [Brotli](https://github.com/google/brotli), [GNU libintl](https://www.gnu.org/software/gettext/) (bundled with python-exiv2) | BSD-3-Clause; MIT; LGPL-2.1-or-later | Their authors; the installed app's notices carry each full licence |
+| [libcurl 8.10.1](https://curl.se/) with [OpenSSL 3.3.2](https://www.openssl.org/) inside it (bundled with python-exiv2 on Windows) | curl; Apache 2.0 | Copyright (c) 1996-2024 Daniel Stenberg and many contributors; The OpenSSL Project Authors |
 | [mlx](https://github.com/ml-explore/mlx) | MIT | Copyright (c) 2023-2026, Apple Inc. |
 | [timezonefinder](https://github.com/jannikmi/timezonefinder) | MIT | Copyright (c) 2016-2026, Jannik Michelfeit |
 | [tzdata](https://github.com/python/tzdata) | Apache 2.0 (IANA time zone data: public domain) | Copyright (c) 2020, Paul Ganssle (Google); Copyright (c) 2026, Stan Ulbrych |
 | [astropy-healpix](https://github.com/astropy/astropy-healpix) | BSD 3-Clause | Copyright (c) Astropy Developers |
+| [cryptography](https://cryptography.io/) | BSD 3-Clause (chosen from Apache 2.0 OR BSD 3-Clause) | Copyright (c) Individual contributors. |
+| [OpenSSL 4.0.3](https://www.openssl.org/) (bundled inside cryptography) | Apache 2.0 | Copyright (c) 1998-2026 The OpenSSL Project Authors. cryptography's compiled part includes OpenSSL and a set of Rust libraries, listed with their licences in the installers' licence notices. |
+| [segno](https://segno.readthedocs.io/) | BSD 3-Clause | Copyright (c) 2016 - 2025, Lars Heuer |
+| [psutil](https://github.com/giampaolo/psutil) | BSD 3-Clause | Copyright (c) 2009, Jay Loden, Dave Daeschler, Giampaolo Rodola |
 
 ### Frontend (TypeScript / React)
 

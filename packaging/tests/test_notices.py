@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 import notices  # noqa: E402
 from notices import (  # noqa: E402
     NoticeError,
+    _attach_bundled_licence_files,
     _check_mpl_tree,
     _frozen_distribution_versions,
     _frozen_python_inventory,
@@ -19,6 +20,7 @@ from notices import (  # noqa: E402
     _gcc_source_versions,
     _installed_distributions,
     _interpreter_native_candidates,
+    _licence_identifiers,
     _notices_text,
     _owner_for_python_native,
     _python_components,
@@ -155,6 +157,21 @@ def test_r_efi_uses_the_reviewed_mit_alternative() -> None:
     assert evaluate_licence("r-efi", expression, POLICY) == "MIT"
 
 
+def test_choice_keys_are_canonicalised() -> None:
+    policy = {
+        "accepted": ["Apache-2.0", "GPL-2.0-only"],
+        "choices": {"self_cell": "Apache-2.0"},
+    }
+    assert (
+        evaluate_licence(
+            "self-cell",
+            "GPL-2.0-only OR Apache-2.0",
+            policy,
+        )
+        == "Apache-2.0"
+    )
+
+
 def test_scoped_cdla_exception_is_limited_to_webpki_root_certs() -> None:
     assert (
         evaluate_licence("webpki-root-certs", "CDLA-Permissive-2.0", POLICY)
@@ -203,6 +220,317 @@ def test_raw_wheel_native_files_have_one_reviewed_component() -> None:
 def test_declared_wheel_with_new_native_file_fails_closed() -> None:
     with pytest.raises(NoticeError, match="rawpy.*no bundled-library policy"):
         bundled_native_component("rawpy", "libmystery.1.dylib", POLICY)
+
+
+@pytest.mark.parametrize(
+    ("package", "filename", "expected_name", "expected_licence"),
+    [
+        ("rawpy", "raw_r.dll", "LibRaw", "LGPL-2.1-only"),
+        ("rawpy", "vcomp140.dll", "Microsoft Visual C++ runtime", "system"),
+        (
+            "rawpy",
+            "libgomp-962b742a.so.1.0.0",
+            "GCC OpenMP runtime",
+            "GPL-3.0-or-later WITH GCC-exception-3.1",
+        ),
+        (
+            "exiv2",
+            "exiv2-02581fd3ca2d7d4259bb8bcbdc81715d.dll",
+            "Exiv2",
+            "GPL-2.0-or-later",
+        ),
+        (
+            "exiv2",
+            "libcurl-7643f11d0a648efcf5f1013d74ccde8e.dll",
+            "libcurl",
+            "curl",
+        ),
+        (
+            "exiv2",
+            "msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",
+            "Microsoft Visual C++ runtime",
+            "system",
+        ),
+    ],
+)
+def test_ci_wheel_native_files_have_one_reviewed_component(
+    package: str,
+    filename: str,
+    expected_name: str,
+    expected_licence: str,
+) -> None:
+    component = bundled_native_component(package, filename, POLICY)
+
+    assert component is not None
+    assert component["name"] == expected_name
+    assert component["selected_licence"] == expected_licence
+    if expected_licence == "system":
+        assert component["system_library"] is True
+
+
+def test_windows_exiv2_libcurl_declares_embedded_openssl() -> None:
+    component = bundled_native_component(
+        "exiv2",
+        "libcurl-7643f11d0a648efcf5f1013d74ccde8e.dll",
+        POLICY,
+    )
+
+    assert component is not None
+    assert component["embedded_components"] == [
+        {
+            "name": "OpenSSL",
+            "version": "3.3.2",
+            "licence": "Apache-2.0",
+            "selected_licence": "Apache-2.0",
+            "source_url": "https://www.openssl.org/",
+            "notice_file": "Apache-2.0.txt",
+        }
+    ]
+
+
+def test_every_policy_licence_has_canonical_text() -> None:
+    text_dir = Path(__file__).parents[1] / "licence-texts"
+    expressions = [
+        *POLICY["accepted"],
+        *POLICY["scoped"],
+        *POLICY["choices"].values(),
+    ]
+    identifiers = {
+        identifier
+        for expression in expressions
+        for identifier in _licence_identifiers(expression)
+    }
+
+    missing = sorted(
+        identifier
+        for identifier in identifiers
+        if not (text_dir / f"{identifier}.txt").is_file()
+    )
+    assert missing == []
+
+
+def test_embedded_native_components_render_with_their_own_notices(
+    tmp_path: Path,
+) -> None:
+    policy = {
+        "accepted": ["MIT", "Apache-2.0"],
+        "bundled_native": [
+            {
+                "package": "demo",
+                "files": r"demo\.so",
+                "component": "demo extension",
+                "licence": "MIT",
+                "source_url": "https://example.test/demo",
+                "embedded": [
+                    {
+                        "component": "embedded crypto",
+                        "licence": "Apache-2.0",
+                        "source_url": "https://example.test/crypto",
+                        "notice_file": "embedded/LICENCE",
+                    }
+                ],
+            }
+        ],
+    }
+    component = bundled_native_component("demo", "demo.so", policy)
+    assert component is not None
+    embedded_notice = tmp_path / "embedded" / "LICENCE"
+    embedded_notice.parent.mkdir()
+    embedded_notice.write_text(
+        "Copyright Embedded Authors\n\nApache notice",
+        encoding="utf-8",
+    )
+    _attach_bundled_licence_files(
+        component,
+        _RecordDistribution("demo", []),
+        tmp_path,
+    )
+    inventory = {
+        "project": {"version": "1"},
+        "platform": "test",
+        "architecture": "test",
+        "components": [],
+        "native_libraries": [
+            {
+                "path": "demo.so",
+                "sha256": "abc",
+                "owner": {
+                    "kind": "python",
+                    "name": "demo",
+                    "version": "1",
+                    "bundled_component": component,
+                },
+            }
+        ],
+    }
+    (tmp_path / "MIT.txt").write_text("MIT notice", encoding="utf-8")
+
+    rendered = _notices_text(inventory, "sources.tar.gz", tmp_path)
+
+    assert "Bundled component: demo extension" in rendered
+    assert "Embedded component: embedded crypto" in rendered
+    assert "MIT notice" in rendered
+    assert "Apache notice" in rendered
+    assert "Copyright Embedded Authors" in rendered
+
+
+def test_embedded_native_component_without_licence_file_fails() -> None:
+    policy = {
+        "accepted": ["MIT"],
+        "bundled_native": [
+            {
+                "package": "demo",
+                "files": r"demo\.so",
+                "component": "demo extension",
+                "licence": "MIT",
+                "source_url": "https://example.test/demo",
+                "embedded": [
+                    {
+                        "component": "missing notice",
+                        "licence": "MIT",
+                        "source_url": "https://example.test/missing",
+                    }
+                ],
+            }
+        ],
+    }
+
+    with pytest.raises(NoticeError, match="missing notice.*no licence file"):
+        bundled_native_component("demo", "demo.so", policy)
+
+
+def test_reviewed_native_version_mismatch_fails() -> None:
+    policy = {
+        "accepted": ["MIT"],
+        "bundled_native": [
+            {
+                "package": "demo",
+                "files": r"demo\.so",
+                "component": "demo extension",
+                "licence": "MIT",
+                "source_url": "https://example.test/demo",
+                "reviewed_version": "1.2.3",
+            }
+        ],
+    }
+
+    with pytest.raises(NoticeError, match="1.2.4.*reviewed version 1.2.3"):
+        bundled_native_component(
+            "demo",
+            "demo.so",
+            policy,
+            package_version="1.2.4",
+        )
+
+
+def test_lan_dependency_native_files_match_reviewed_rules() -> None:
+    distributions = _installed_distributions()
+    cryptography = distributions["cryptography"]
+    cryptography_native = [
+        Path(str(item)).name
+        for item in cryptography.files or []
+        if notices._is_native(Path(str(item)))
+    ]
+    assert cryptography_native
+    component = bundled_native_component(
+        "cryptography",
+        cryptography_native[0],
+        POLICY,
+        package_version=cryptography.version,
+    )
+    assert component is not None
+    assert component["name"] == "cryptography native extension"
+    embedded = {item["name"]: item for item in component["embedded_components"]}
+    assert set(embedded) == {
+        "OpenSSL",
+        "cryptography-cffi",
+        "cryptography-crypto",
+        "cryptography-keepalive",
+        "cryptography-key-parsing",
+        "cryptography-openssl",
+        "cryptography-x509",
+        "cryptography-x509-verification",
+        "asn1",
+        "base64",
+        "bitflags",
+        "cfg-if",
+        "foreign-types",
+        "foreign-types-shared",
+        "itoa",
+        "libc",
+        "once_cell",
+        "openssl",
+        "openssl-sys",
+        "pem",
+        "portable-atomic",
+        "pyo3",
+        "pyo3-ffi",
+        "self_cell",
+    }
+    assert all(item.get("version") for item in embedded.values())
+    assert all(item.get("notice_file") for item in embedded.values())
+    assert embedded["base64"]["licence"] == "MIT OR Apache-2.0"
+    assert embedded["base64"]["selected_licence"] == "MIT"
+    assert embedded["itoa"]["selected_licence"] == "Apache-2.0"
+    assert embedded["once_cell"]["selected_licence"] == "Apache-2.0"
+    assert embedded["self_cell"]["licence"] == "Apache-2.0 OR GPL-2.0-only"
+    assert embedded["self_cell"]["selected_licence"] == "Apache-2.0"
+    _attach_bundled_licence_files(component, cryptography)
+    assert component["licence_files"]
+    assert all(item["licence_files"] for item in embedded.values())
+    rendered = _notices_text(
+        {
+            "project": {"version": "1"},
+            "platform": "test",
+            "architecture": "test",
+            "components": [],
+            "native_libraries": [
+                {
+                    "path": "_rust.abi3.so",
+                    "sha256": "abc",
+                    "owner": {
+                        "kind": "python",
+                        "name": "cryptography",
+                        "version": cryptography.version,
+                        "bundled_component": component,
+                    },
+                }
+            ],
+        },
+        "sources.tar.gz",
+    )
+    for name, item in embedded.items():
+        assert f"Embedded component: {name} {item['version']}" in rendered
+
+    psutil = distributions["psutil"]
+    psutil_native = [
+        Path(str(item)).name
+        for item in psutil.files or []
+        if notices._is_native(Path(str(item)))
+    ]
+    assert psutil_native
+    assert {
+        bundled_native_component("psutil", filename, POLICY)["name"]
+        for filename in psutil_native
+    } == {"psutil native extension"}
+
+
+def test_ambiguous_embedded_native_rules_still_fail() -> None:
+    policy = {
+        "accepted": ["MIT"],
+        "bundled_native": [
+            {
+                "package": "demo",
+                "files": r"demo\.so",
+                "component": name,
+                "licence": "MIT",
+                "source_url": "https://example.test",
+            }
+            for name in ("one", "two")
+        ],
+    }
+    with pytest.raises(NoticeError, match="ambiguous"):
+        bundled_native_component("demo", "demo.so", policy)
 
 
 def test_applied_mpl_incompatibility_notice_fails(tmp_path: Path) -> None:
@@ -808,12 +1136,13 @@ def test_identical_hashes_are_disambiguated_by_frozen_record_path(
     assert owner["name"] == expected_owner
 
 
-def test_vcruntime_is_a_system_library(tmp_path: Path) -> None:
+@pytest.mark.parametrize("filename", ["vcruntime140.dll", "vcomp140.dll"])
+def test_msvc_runtime_is_a_system_library(tmp_path: Path, filename: str) -> None:
     interpreter = tmp_path / "python"
     interpreter.mkdir()
-    source = interpreter / "vcruntime140.dll"
+    source = interpreter / filename
     source.write_bytes(b"MSVC runtime")
-    frozen = tmp_path / "frozen" / "vcruntime140.dll"
+    frozen = tmp_path / "frozen" / filename
     frozen.parent.mkdir()
     frozen.write_bytes(source.read_bytes())
     candidates = _interpreter_native_candidates(

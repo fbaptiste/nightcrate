@@ -327,7 +327,7 @@ export function projectThumbnailUrl(
   sp.set("size", size);
   sp.set("v", version);
   sp.set("ws", workspaceKey);
-  return `/api/projects/${projectId}/thumbnail?${sp.toString()}`;
+  return withWorkspaceId(`/api/projects/${projectId}/thumbnail?${sp.toString()}`);
 }
 
 export function renderedImageUrl(
@@ -337,5 +337,8 @@ export function renderedImageUrl(
   workspaceKey: string,
 ): string {
   const sp = new URLSearchParams({ ws: workspaceKey });
-  return `/api/projects/${projectId}/images/${imageId}/rendered/${variant}?${sp.toString()}`;
+  return withWorkspaceId(
+    `/api/projects/${projectId}/images/${imageId}/rendered/${variant}?${sp.toString()}`,
+  );
 }
+import { withWorkspaceId } from "@/lib/workspaceIdentity";

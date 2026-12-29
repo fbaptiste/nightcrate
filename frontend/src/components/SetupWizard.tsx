@@ -25,6 +25,8 @@ import {
 } from "@/api/admin";
 import { setCheckAutomatically } from "@/api/updates";
 import { FileBrowser } from "@/components/fits/FileBrowser";
+import { useDeviceRole } from "@/lib/deviceRole";
+import { errorText } from "@/lib/errorText";
 import { joinPath } from "@/lib/paths";
 
 /** Convert a workspace name to a folder slug (e.g., "Fred's Rig" → "Freds_Rig") */
@@ -43,6 +45,7 @@ export function SetupWizard() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [automaticChecks, setAutomaticChecks] = useState(true);
+  const isHost = useDeviceRole() === "host";
 
   const { data: info } = useQuery({
     queryKey: ["adminInfo"],
@@ -72,11 +75,12 @@ export function SetupWizard() {
     setSubmitting(true);
     try {
       await setupDatabase({ path: fullPath, name });
-      await setCheckAutomatically(automaticChecks);
+      // Only the computer running NightCrate may change this.
+      if (isHost) await setCheckAutomatically(automaticChecks);
       window.location.reload();
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : "Failed to create database.",
+        errorText(err, "Failed to create database."),
       );
     } finally {
       setSubmitting(false);
@@ -90,7 +94,7 @@ export function SetupWizard() {
       window.location.reload();
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : "Failed to activate database.",
+        errorText(err, "Failed to activate database."),
       );
     } finally {
       setSubmitting(false);
@@ -227,7 +231,7 @@ export function SetupWizard() {
             </Typography>
           )}
 
-          {!hasKnownDbs && (
+          {!hasKnownDbs && isHost && (
             <Box sx={{ p: 1.5, bgcolor: "background.default", borderRadius: 1.5 }}>
               <FormControlLabel
                 control={<Checkbox checked={automaticChecks} onChange={(event) => setAutomaticChecks(event.target.checked)} />}

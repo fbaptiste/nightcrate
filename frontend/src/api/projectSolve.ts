@@ -1,5 +1,6 @@
 import { apiFetch } from "./client";
 import type { PlateSolver, SolveAttempt, WcsParams } from "./plateSolve";
+import { withWorkspaceId } from "@/lib/workspaceIdentity";
 
 export interface IdentifiedDso {
   dso_id: number;
@@ -112,5 +113,5 @@ export function projectSolveImageUrl(
   if (ws) params.set("ws", ws);
   if (solveId != null) params.set("_v", String(solveId));
   const query = params.size ? `?${params.toString()}` : "";
-  return `/api/projects/${projectId}/solve/image/${variant}${query}`;
+  return withWorkspaceId(`/api/projects/${projectId}/solve/image/${variant}${query}`);
 }

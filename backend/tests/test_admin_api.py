@@ -84,7 +84,7 @@ async def test_active_catalog_update_guards_all_database_changes_before_side_eff
     client, tmp_path
 ):
     operation_id = catalog_progress.start("fetch_openngc", source="openngc")
-    message = "A catalog update is running. Wait for it to finish before changing databases."
+    message = "a catalog update"
     try:
         requests = (
             ("/api/admin/database/create", {"path": str(tmp_path / "create"), "name": "Create"}),
@@ -95,7 +95,12 @@ async def test_active_catalog_update_guards_all_database_changes_before_side_eff
         for endpoint, body in requests:
             response = await client.post(endpoint, json=body)
             assert response.status_code == 409
-            assert response.json() == {"detail": message}
+            assert response.json() == {
+                "detail": {
+                    "code": "work_running",
+                    "running": [{"kind": "catalog", "label": message}],
+                }
+            }
         assert not any(
             (tmp_path / name).exists() for name in ("create", "add", "activate", "setup")
         )
@@ -436,6 +441,33 @@ async def test_remove_database_deletes_file(client, tmp_path):
     assert resp.json()["ok"] is True
     # File should be gone from disk
     assert not (Path(db_path) / "nightcrate.db").is_file()
+
+
+@pytest.mark.anyio
+async def test_remove_database_reports_folder_delete_failure(client, tmp_path, monkeypatch):
+    db_path = tmp_path / "test_delete_failure"
+    await client.post(
+        "/api/admin/database/create",
+        json={"path": str(db_path), "name": "Still Known"},
+    )
+    monkeypatch.setattr(
+        "shutil.rmtree",
+        lambda _path: (_ for _ in ()).throw(PermissionError("folder is in use")),
+    )
+
+    response = await client.request(
+        "DELETE",
+        "/api/admin/database?delete_file=true",
+        json={"path": str(db_path)},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "NightCrate couldn't delete the workspace folder: folder is in use"
+    }
+    assert db_path.is_dir()
+    status = (await client.get("/api/admin/status")).json()
+    assert str(db_path) in [item["path"] for item in status["known_databases"]]
 
 
 @pytest.mark.anyio

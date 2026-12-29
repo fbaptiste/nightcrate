@@ -60,5 +60,11 @@ def start_heartbeat() -> Callable[[], None]:
         while not stopped.wait(5):
             print("NIGHTCRATE_ALIVE", flush=True)
 
-    threading.Thread(target=heartbeat, name="nightcrate-heartbeat", daemon=True).start()
-    return stopped.set
+    thread = threading.Thread(target=heartbeat, name="nightcrate-heartbeat", daemon=True)
+    thread.start()
+
+    def stop() -> None:
+        stopped.set()
+        thread.join(timeout=0.5)
+
+    return stop

@@ -65,7 +65,7 @@ from nightcrate.api.planner_models import (
 from nightcrate.api.planner_models import (
     MoonDataPoint as MoonDataPointOut,
 )
-from nightcrate.core.config import get_settings, update_settings
+from nightcrate.core.config import get_settings, update_settings_partial
 from nightcrate.db.session import get_db
 from nightcrate.services import image_cache, sky_tile_cache, thumbnails
 from nightcrate.services.astronomy import tonight_date
@@ -1675,8 +1675,10 @@ async def clear_thumbnail_cache() -> CacheClearResponse:
     # under the old URLs. Every thumbnail URL carries ``&_g=N`` sourced
     # from this counter.
     settings = await get_settings()
-    settings.thumbnail_cache_generation += 1
-    await update_settings(settings)
+    await update_settings_partial(
+        {"thumbnail_cache_generation": settings.thumbnail_cache_generation + 1}
+    )
+    image_cache.budget_changed()
     return CacheClearResponse(deleted_files=deleted)
 
 
@@ -1860,8 +1862,10 @@ async def clear_sky_tile_cache() -> CacheClearResponse:
     async with get_db() as conn:
         deleted = await sky_tile_cache.clear_cache(conn)
     settings = await get_settings()
-    settings.thumbnail_cache_generation += 1
-    await update_settings(settings)
+    await update_settings_partial(
+        {"thumbnail_cache_generation": settings.thumbnail_cache_generation + 1}
+    )
+    image_cache.budget_changed()
     return CacheClearResponse(deleted_files=deleted)
 
 

@@ -1,6 +1,6 @@
 # NightCrate Equipment Database — Schema & CSV Reference
 
-**NightCrate version:** 0.55.0
+**NightCrate version:** 0.56.0
 
 ## Overview
 

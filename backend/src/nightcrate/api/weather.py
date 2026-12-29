@@ -33,7 +33,7 @@ from nightcrate.api.weather_models import (
     StaleSourcesResponse,
 )
 from nightcrate.core.config import get_settings
-from nightcrate.db.session import get_db
+from nightcrate.db.session import get_db, workspace_identity
 from nightcrate.services.astronomy import (
     NightSummary,
     compute_night_summary,
@@ -130,9 +130,10 @@ class _CachedCloud:
     attempted_at: datetime
 
 
-_repair_attempts: dict[tuple[int, str], datetime] = {}
-_refresh_failures: dict[tuple[int, str], datetime] = {}
-_cache_locks: dict[tuple[int, str], asyncio.Lock] = {}
+_WeatherMemoryKey = tuple[str | None, int, str]
+_repair_attempts: dict[_WeatherMemoryKey, datetime] = {}
+_refresh_failures: dict[_WeatherMemoryKey, datetime] = {}
+_cache_locks: dict[_WeatherMemoryKey, asyncio.Lock] = {}
 _BUILD_LOCK = threading.Lock()
 _REPAIR_INTERVAL = timedelta(hours=1)
 _REFRESH_FAILURE_COOLDOWN = timedelta(minutes=10)
@@ -388,17 +389,17 @@ def _cloud_complete(data: CloudModelData, fetched_at: datetime) -> bool:
     return True
 
 
-def _repair_allowed(key: tuple[int, str], now: datetime) -> bool:
+def _repair_allowed(key: _WeatherMemoryKey, now: datetime) -> bool:
     previous = _repair_attempts.get(key)
     return previous is None or now - previous >= _REPAIR_INTERVAL
 
 
-def _refresh_allowed_after_failure(key: tuple[int, str], now: datetime) -> bool:
+def _refresh_allowed_after_failure(key: _WeatherMemoryKey, now: datetime) -> bool:
     previous = _refresh_failures.get(key)
     return previous is None or now - previous >= _REFRESH_FAILURE_COOLDOWN
 
 
-def _cache_lock(key: tuple[int, str]) -> asyncio.Lock:
+def _cache_lock(key: _WeatherMemoryKey) -> asyncio.Lock:
     return _cache_locks.setdefault(key, asyncio.Lock())
 
 
@@ -466,7 +467,7 @@ async def _fetch_or_cached(
         await _write_cache(location_id, source, data.raw_json, now)
         return _CachedWeather(data, now, None, now)
 
-    key = (location_id, source)
+    key = (workspace_identity(), location_id, source)
     row = await _cache_row(location_id, source)
     cached, fetched_at = decode(row)
     if current(cached, fetched_at):
@@ -566,7 +567,7 @@ async def _fetch_or_cached_cloud_models(
         await _write_cloud_cache(location_id, cloud_result.raw_json, meta_domains_raw, now)
         return _CachedCloud(cloud_result, now, None, meta_domains_raw, now)
 
-    key = (location_id, "cloud_models")
+    key = (workspace_identity(), location_id, "cloud_models")
     rows = await _cloud_cache_rows(location_id)
     cached, fetched_at, meta_raw, modern, complete = decode(rows)
     if current(fetched_at, meta_raw, modern, complete):
@@ -614,7 +615,7 @@ async def _fetch_or_cached_supplementary(
             and _stale_minutes(fetched_at, now) <= ttl_hours * 60
         )
 
-    key = (location_id, source_key)
+    key = (workspace_identity(), location_id, source_key)
     row = await _cache_row(location_id, source_key)
     cached, fetched_at = decode(row)
     if current(cached, fetched_at):

@@ -45,9 +45,7 @@ def gcc_runtime_dist_info() -> list[tuple[str, str]]:
     result: list[tuple[str, str]] = []
     for dist in metadata.distributions():
         if not any(
-            Path(str(item))
-            .name.lower()
-            .startswith(("libgcc_s", "libgfortran", "libquadmath"))
+            Path(str(item)).name.lower().startswith(("libgcc_s", "libgfortran", "libquadmath"))
             for item in dist.files or []
         ):
             continue
@@ -71,9 +69,10 @@ include_files: list[tuple[str, str]] = [
     ),
 ] + gcc_runtime_dist_info()
 if sys.platform == "darwin":
-    include_files.append(
-        (str(PYTHON_SITE / "mlx" / "lib" / "mlx.metallib"), "lib/mlx.metallib")
-    )
+    include_files.append((str(PYTHON_SITE / "mlx" / "lib" / "mlx.metallib"), "lib/mlx.metallib"))
+
+raw_packages = ["rawpy", "exiv2"]
+linux_without_raw = sys.platform.startswith("linux")
 
 build_options = {
     "build_exe": str(BUILD_DIR),
@@ -107,14 +106,18 @@ build_options = {
         "httpx",
         "platformdirs",
         "multipart",
-        "rawpy",
-        "exiv2",
+        "cryptography",
+        "segno",
+        "psutil",
     ]
+    # Fred (2026-11-22): Linux omits raw support because Exiv2 bundles
+    # OpenSSL 1.1.1k under a licence that conflicts with the GPL.
+    + ([] if linux_without_raw else raw_packages)
     + (["mlx"] if sys.platform == "darwin" else []),
     "zip_include_packages": [],
     "zip_exclude_packages": ["*"],
     "include_files": include_files,
-    "excludes": ["tkinter", "test", "unittest"],
+    "excludes": ["tkinter", "test", "unittest"] + (raw_packages if linux_without_raw else []),
 }
 
 setup(

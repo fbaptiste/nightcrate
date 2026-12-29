@@ -44,6 +44,7 @@ fn main() {
                 "selftest_report",
                 "open_log_folder",
                 "install_update",
+                "restart_app",
                 "current_location",
                 "test_auto_install_enabled",
             ]
@@ -52,6 +53,7 @@ fn main() {
                 "selftest_report",
                 "open_log_folder",
                 "install_update",
+                "restart_app",
                 "current_location",
             ]
         };

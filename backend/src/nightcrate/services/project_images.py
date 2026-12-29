@@ -28,6 +28,11 @@ import numpy as np
 from PIL import Image as PILImage
 
 from nightcrate.core.tasks import drain_task_map
+from nightcrate.db.session import (
+    create_workspace_task,
+    lease_workspace,
+    workspace_identity,
+)
 from nightcrate.services import standard_io
 from nightcrate.services.catalog_thumbnail import render_array_jpeg
 from nightcrate.services.imaging import area_reduce
@@ -191,21 +196,22 @@ async def _background_wrapper(
     operation: Callable[..., None],
     args: tuple[object, ...],
 ) -> None:
-    try:
-        async with _REFRESH_SEM:
-            task = asyncio.current_task()
-            if task is not None:
-                _running_refreshes.add(task)
-            try:
-                await asyncio.to_thread(operation, *args)
-            finally:
+    with lease_workspace(workspace_identity()):
+        try:
+            async with _REFRESH_SEM:
+                task = asyncio.current_task()
                 if task is not None:
-                    _running_refreshes.discard(task)
-    except Exception as exc:  # noqa: BLE001 - refresh failures keep the older file usable
-        logger.info("[project-images] background refresh failed for %s: %s", target, exc)
-    finally:
-        if _in_flight.get(target) is asyncio.current_task():
-            _in_flight.pop(target, None)
+                    _running_refreshes.add(task)
+                try:
+                    await asyncio.to_thread(operation, *args)
+                finally:
+                    if task is not None:
+                        _running_refreshes.discard(task)
+        except Exception as exc:  # noqa: BLE001 - refresh failures keep the older file usable
+            logger.info("[project-images] background refresh failed for %s: %s", target, exc)
+        finally:
+            if _in_flight.get(target) is asyncio.current_task():
+                _in_flight.pop(target, None)
 
 
 def refresh_in_background(
@@ -216,7 +222,7 @@ def refresh_in_background(
     """Start at most one background refresh for *target*."""
     if target in _in_flight:
         return
-    task = asyncio.create_task(_background_wrapper(target, operation, args))
+    task = create_workspace_task(_background_wrapper(target, operation, args))
     _in_flight[target] = task
 
 

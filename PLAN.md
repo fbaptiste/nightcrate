@@ -1,13 +1,12 @@
 # NightCrate — active plan
 
-**Version:** v0.55.0 — Colour-camera subs and camera raw files
+**Version:** v0.56.0 — LAN mode
 
-**Branch:** `v0.55.0/colour-camera-subs`
+**Branch:** `v0.56.0/lan-mode`
 
 **Status:** Complete — awaiting merge
 
-**Next version:** LAN mode, the second half of Distribution, as v0.56.0
-(Fred, 2026-11-14; renumbered from v0.55.0 on 2026-11-17).
+**Next version:** not chosen yet.
 
 **Tablet and phone review** (Fred, 2026-11-14): "I will do a specific
 targeted review on ipad functionality at a later stage (there's a whole lot
@@ -27,7 +26,496 @@ far:
 - v0.46.0's framing dialog: dragging the frame, and the long-press tooltip;
 - Safari, Firefox and touch devices on v0.48.0's Messier page.
 
+## v0.56.0 — LAN mode
+
+Started on 2026-11-22 from `main` at `b1ac7ed`, after v0.55.0 merged. LAN
+mode is the second half of Distribution (Fred, 2026-11-14). On 2026-11-22
+Fred added Home opening at once and one workspace per request.
+
+- [x] Start from updated `main` on `v0.56.0/lan-mode`.
+- [x] Spec, approved by Fred on 2026-11-22:
+  [v0.56.0 design](docs/superpowers/specs/2026-11-22-v0.56.0-lan-mode-design.md).
+  At his request on approval, re-pairing under the same name replaces a
+  device's "old address" entry.
+  The approved mockup is `.superpowers/mockups/v0.56.0/lan-mode.html`
+  (ignored; approved 2026-11-22). A fresh builder-check reader found six
+  questions and six wrong claims about the code. All were verified and
+  settled in the draft.
+- [x] Implementation plan and Codex plan review; Fred approved the final
+  plan on 2026-11-22 ("approved"). Drafted on 2026-11-22:
+  [v0.56.0 plan](docs/superpowers/plans/2026-11-22-v0.56.0-lan-mode.md).
+  Codex's plan review converged in round 9 on 2026-11-22 ("Agreed. No
+  remaining blocker or major found across the plan"). Rounds 6–9 ran with
+  Fred's permission ("do a few more rounds with codex if you need to").
+  Every finding was accepted and none rejected. The record is in the
+  plan's "Codex review" section. Fred has made both decisions (below).
+  - **Cached-picture bug:** fixed in v0.56.0 (Fred, 2026-11-22: "B").
+    Switching workspaces deleted cached sky pictures of objects only the
+    other workspace has. The files on disk become the shared record: the
+    sweep keeps valid files, viewing touches the file date, and the size
+    limit counts all workspaces' files together. Plan Task 6.
+  - **Real-device certificate check:** only at Fred's final acceptance
+    test (Fred, 2026-11-22: "B"). Claude recommended an early check
+    before the LAN screens. If a device ignores the "local names only"
+    limit, Fred decides then (spec, "Needs Fred at the time").
+
+- [x] Phase A: one workspace per request and the shared picture caches
+  (Tasks 1–4 and 6). Codex implemented it, with one review cycle: it had
+  skipped about 30 of the plan's tests. Those were added; the
+  reentrant cache lock was replaced with the plan's plain lock and
+  unlocked internals; and two frontend fixes were made. Claude then made
+  the plate-solve test run the real object lookup after the switch.
+  - Checks (Claude, 2026-11-22, outside the sandbox): 524 passed across
+    the affected modules, including `test_projects_api.py`; ruff, format
+    and bandit clean; `check:workspace` and the build pass; lint at 76.
+  - Staged.
+- [x] Phase B: Home opens at once (Tasks 5 and 7).
+  - **Task 5, start-up before Phase B** (Claude, 2026-11-22). A private
+    copy of a real workspace and its caches, process
+    start to the first `/api/health` 200:
+    - `uvicorn` (as `make dev` runs it, without the reloader): 2.38,
+      2.23 and 2.23 s;
+    - `python -m nightcrate.serve` (as `make start` and the installed app
+      run it): 2.37 and 2.41 s;
+    - the first `/api/home` 0.031–0.033 s each time.
+
+    Today's health retries come at 0.25, 0.75, 1.75 and 3.75 s, so the
+    page stays blank until about 3.75 s, plus Vite's first compile under
+    `make dev` (not measured).
+  - **Task 7** (Codex, one review cycle). Claude's rendered check found
+    that the first frame's styles sat on `#root` itself and outlived
+    React's mount, squeezing the page into a narrow column. They now sit
+    on a child that React replaces. The duplicated "starting" pill became
+    one component.
+  - **After** (Claude, 2026-11-22). A static "NightCrate is starting…"
+    frame appears as soon as the HTML arrives, before any script runs. The
+    starting view and Home's skeleton follow once the script runs, and
+    match mockup screen 7 in light and dark. Health polling every 300 ms
+    notices the backend within 0.3 s of its ready time (2.2–2.4 s above),
+    instead of up to 3.75 s. The loaded Home lines up with the skeleton.
+  - Checks: `check:startup`, `check:home` and `check:home-framing` pass;
+    the build passes; lint at 76. Staged.
+- [ ] Phase C: LAN mode (Tasks 8–14), in two handoffs.
+  - [x] **Part 1, the backend (Task 8 Step 2, Tasks 9–12),** with one
+    review cycle. Claude ran the socket tests the sandbox skipped, which
+    found two real faults:
+    - **the certificates failed strict X.509 checks** ("Missing Authority
+      Key Identifier"). Key identifiers, leaf basic constraints and key
+      usage were added, so phones that validate strictly will accept
+      them;
+    - **a failing test left threads that stopped Python exiting.** Test
+      threads are now daemons, stopped in `finally`.
+
+    Also fixed:
+    - **cryptography's built-in components** are now listed exactly:
+      OpenSSL 4.0.3, 7 workspace crates and 16 linked crates, with
+      pinned versions and their declared licences;
+    - **each crate's own licence file** is stored under
+      `packaging/licence-texts/cryptography-50.0.2/`;
+    - **an upgrade of `cryptography` fails the notices check** until it is
+      reviewed again.
+
+    Task 8 Step 2b (Claude): the three wheels ship only cryptography's
+    own licences (record `34`). Checks (Claude, outside the sandbox):
+    every LAN module passes with no skips and no hangs; `test_serve.py`
+    14 passed; notices 51 passed; the Phase A set 440 passed; ruff,
+    format and bandit clean; `--lan-selftest` OK. Staged.
+  - [x] **Part 2, restart and the screens (Tasks 13–14),** with one review
+    cycle. Codex stopped correctly when the pairing page needed a
+    forgotten device's name. Claude added `forgotten_name` to the lookup
+    and device status, with a test.
+    - **Claude's checks on a real `serve --app-dir` instance, LAN on:**
+      - over the network: two devices paired; unpaired → 401, wrong code
+        → 400, spoofed host → 400, a paired host-only call → 403, paired
+        reads → 200; `curl --cacert` passes strict TLS;
+      - headless captures through a small DevTools-protocol script (no
+        window), light and dark: Admin, Add a device, the pairing page and
+        its errors, a paired device's Admin (no LAN section, Updates
+        read-only), and the setup page on iPhone, iPad and Android with
+        strict TLS.
+    - **The review found and fixed:**
+      - the setup page called an iPhone an iPad ("like Mac OS X");
+      - the pairing error was default red, not the mockup's warning
+        orange;
+      - Admin showed a different number from the QR code on a computer
+        with two interfaces;
+      - the brand colour and circled step numbers now match the mockup.
+    - **Checks:** `check:lan`, `check:startup` and `check:workspace`
+      pass; lint at 76; `cargo test` 27 passed; the LAN API and setup
+      tests pass. Staged.
+  - [x] **The throwaway builds** (Fred, 2026-11-22: "yes, go ahead with
+    throwaway test build"). One temporary commit is pushed as `ci/v0.56.0`
+    (the tests on all three systems) and as `build/v0.56.0` (the
+    installers and update rehearsal, plus the frozen LAN self-test), then
+    deleted. The local branch and index are not changed.
+    - `packaging/check_build.py` now also runs `--lan-selftest`, so release
+      builds check that LAN mode's libraries load.
+    - The rehearsal workflow runs the self-test on each system.
+    - **First run (commit `f7108e3`):**
+      - **Passed:** the update rehearsal, including the frozen LAN
+        self-test, on all three systems; the Linux tests.
+      - **Failed:** the installer builds, at the licence notices, on all
+        three systems. These gaps date from v0.55.0, whose installers were
+        never built on GitHub: three missing standard licence texts, and
+        no policy rules for the Windows Exiv2 and `rawpy` libraries or
+        Linux's `libgomp`.
+      - **Failed:** five tests on Mac and Windows, all test problems:
+        - two LAN server tests need a private address the GitHub runner
+          lacks;
+        - Windows reports a client's normal close after the handshake
+          differently;
+        - deleting a workspace on Windows while a test still had its
+          database open;
+        - an old timing test on a slow Windows runner.
+      - **Linux raw files** (Fred, 2026-11-22: leave Exiv2 out). Exiv2's
+        Linux package bundles 22 libraries for a web-download feature
+        NightCrate never uses, including OpenSSL 1.1.1k, whose licence
+        conflicts with the GPL and which is end-of-life. The Linux
+        installed app leaves out both raw libraries, since raw files need
+        the pair (Claude's call), and has raw files off. Mac, Windows and
+        Linux source runs keep them.
+        - **Next version:** consider building our own Exiv2 for Linux
+          without the web-download feature.
+    - **Fixes** (Codex, reviewed by Claude, 2026-11-22):
+      - the licence policy covers the Windows raw libraries and
+        `libgomp`; Claude fetched the four missing standard texts;
+      - the Linux build leaves both raw libraries out, `check_build.py`
+        refuses a Linux build that contains them, and the shell
+        self-test expects raw files off on Linux;
+      - the LAN server tests use fixed test names and explain any
+        failure; the Windows handshake close and the timing test are
+        fixed; the workspace test closes its database.
+      - **A real bug found on the way:** deleting a workspace answered
+        "done" even when its folder couldn't be removed. It now reports
+        the failure, and the workspace stays listed. Admin shows the
+        message itself rather than the raw server reply (Claude).
+      - **Checks:**
+        - packaging tests 65 passed; `cargo test` 29 passed;
+        - the affected backend tests, including the LAN server tests,
+          94 passed, with no crash report;
+        - ruff, format and bandit clean; the Admin page type-checks and
+          lints clean.
+    - **Second run (commit `5213ad3`):**
+      - **Passed:** the Mac and Windows installers, including the licence
+        notices; the update rehearsal; all tests on Mac and Linux.
+      - **Failed:**
+        - the Linux installer, because Ubuntu published a gstreamer
+          security update on 2026-11-18. The runner image still had the
+          old version, whose source Ubuntu no longer serves, so the
+          notices couldn't ship its source. This would fail any Linux
+          release. **Fix:** `release.yml` upgrades the system packages
+          before building, so the AppImage bundles current, patched
+          versions;
+        - the Windows handshake tests again: the client closed while the
+          server still had data to send. **Fix:** the test exchanges one
+          byte each way and turns off session tickets (Claude); it passed
+          five runs in a row locally.
+    - **Third run (commit `ca76744`): everything passed.**
+      - The tests on all three systems.
+      - The three installers, with their licence notices and frozen
+        checks. The checks include the LAN self-test, and on Linux, the
+        absence of the raw libraries.
+      - The update rehearsal.
+      - The flaky test noted below didn't fail in any of the three runs.
+      - Both throwaway branches were deleted. The run's installers stay
+        downloadable from its page:
+        https://github.com/fbaptiste/nightcrate/actions/runs/45094933583.
+- [x] Phase D: documentation (Task 15), by Claude, with the README text
+  drafted by Codex.
+  - **README:** "Use NightCrate on other devices", a rewritten "Access
+    model", and credits for cryptography, OpenSSL, segno and psutil;
+  - **the development decisions:** Home's starting view, workspace pinning
+    and the switch guard, the shared picture caches, browser caching, and
+    a new "LAN mode" section;
+  - **the code map;**
+  - **a new pinning rule in `CLAUDE.md`.**
+
+  Links resolve, and `git diff --check` is clean.
+- [x] **Candidate checks** (Claude, 2026-11-22). Version 0.56.0 is set in
+  `VERSION`, `pyproject.toml`, `package.json` and `Cargo.toml`, plus the
+  lock files and the schema headers.
+  - **Fresh independent Codex review:** no blocker. Two majors and two
+    minors were fixed; one was deferred by agreement (v0.56.0-R2, the
+    plan's "Codex review").
+  - **Claude found and fixed:**
+    - a "Fatal Python error" at shutdown that showed Fred four macOS
+      crash dialogs. A daemon thread held stdin's buffer lock; the tests
+      now assert no abort;
+    - test state leaking between tests.
+  - **The full backend suite:** five runs after the fixes.
+    - One run had a single failure,
+      `test_workspace_switch_guard.py::test_same_key_renders_in_two_workspaces`.
+      It didn't recur in four full runs (4,840 passed, 5 skipped each) or
+      in 30 runs of its module alone. **Not understood yet; watched in CI
+      and later runs.**
+    - The server tests run outside the sandbox: 34 passed, with no new
+      macOS crash report.
+  - **Lint and scans:** ruff and format clean; bandit with no
+    medium/high findings.
+  - **Frontend:** the build, every `check:` script, lint at 76.
+  - **Shell:** `cargo test` 27 passed.
+  - **The throwaway builds** passed on the third run (above).
+    Real-device checks are part of Fred's acceptance.
+  - **Candidate:** branch `v0.56.0/lan-mode`, HEAD `b1ac7ed`, fully
+    staged.
+    - The third CI run tested tree
+      `9a708254f6f4e93d399cae129ba041bdc1c4a458`.
+    - Since then, only `docs/development-decisions.md` (the build notes)
+      and PLAN.md have changed.
+- [x] Fred's acceptance (2026-12-29: "all three checks pass, v0.56.0 is
+  accepted").
+  - **The device check of the "local names only" limit:** option A (Fred,
+    2026-11-22). Rely on Apple's and Google's documented support plus
+    NightCrate's own tests (the limit present and critical; a strict
+    checker refuses a name outside it). A real device check needs a name
+    outside the limit to resolve to the computer, which most home routers
+    can't do. Rejected: a temporary router DNS entry for a real check.
+  - **Android tablet shown the Mac steps** (Fred, 2026-12-29). Large Android
+    tablets report themselves as Linux. The setup page and the suggested
+    device name now treat Linux with touch as Android, and the Android steps
+    are more specific (Codex's draft, record `64`). Checked in headless
+    Chrome with seven devices' user agents. On a real tablet the listed
+    Samsung path had no "Install from device storage"; searching Settings
+    for "certificate" (the page's fallback line) worked. Fred: "no changes
+    needed", so the page stays as it is.
+  - **Sidebar dead after a sliding tap** (an Android tablet, 2026-12-29;
+    from v0.54.0). The click guard for sidebar drags never ended when the
+    browser cancelled the touch early. It now ends itself. Reproduced and
+    checked with simulated touch on a slowed processor, plus a mouse
+    reorder; `check:drag-click` covers it. Confirmed on
+    the tablet (Fred, 2026-12-29).
+  - **Blank window after the iPad profile download** (Fred, 2026-12-29). The
+    download worked, but an empty window stayed open. The step now says to
+    close it. The browser wasn't Safari, which fits the likely cause (a browser
+    other than Safari handing the profile to a Safari window); not confirmed
+    on a device. The page's "Open this page in Safari" box doesn't recognise
+    every browser. No further change: the download works there, and the tip covers it.
+  - **Paired devices list out of date after pairing** (Fred, 2026-12-29).
+    Closing "Add a device" now reloads the list, checked for Done, Escape
+    and clicking outside.
+  - **Linux steps on the setup page** (Fred, 2026-12-29: "yes"). A Linux tab,
+    chosen for Linux without touch, with steps for Chrome-based browsers and
+    Firefox (Codex's draft, record `65`). Chrome's names were read from
+    Chrome 159; Firefox's weren't checked against a current Firefox, and
+    neither route has been tried on a Linux computer.
+  - **December's Codex setup changes** are part of v0.56.0 (Fred,
+    2026-12-29).
+  - **Forget works** (Fred, 2026-12-29, on a real device), as do the
+    sidebar fix, Home at start-up, and workspace switching.
+  - **Final checks** (Claude, 2026-12-29, after the acceptance fixes):
+    - The full backend suite: 4,843 passed, 5 skipped and 1 failed.
+      `test_name_outside_constraints_rejected` used a one-day certificate
+      dated 2026-11-22, which had expired. The app's own certificates
+      aren't affected. The two LAN test files now date certificates from the
+      real clock, and all 68 LAN tests pass. The full suite wasn't
+      repeated, since only those test files changed.
+    - ruff, format and bandit clean; the frontend build and every `check:`
+      script pass, lint at 76; `cargo test` 29 passed.
+    - The CI test builds haven't run on the acceptance fixes.
+- [x] **Local review before publishing** (2026-12-29): ten findings, all
+  confirmed. Fred: "fix everything - no need to handle intel macs".
+  - **Fixed, with tests** (nine):
+    - a computer name of 30 or more characters, or with accented letters,
+      kept LAN mode from turning on;
+    - a device with a slow clock refused a new certificate;
+    - a certificate from a deleted authority stayed in use;
+    - a failed network check ended address watching and could break quitting;
+    - an unsaved note about a changed address kept NightCrate from starting;
+    - a brief read failure while pairing or forgetting erased the other
+      devices;
+    - creating a workspace during a scan, and LAN settings errors, showed raw
+      JSON;
+    - first-time setup from a paired device reported a failure after creating
+      the workspace.
+  - **A fresh Codex review of these fixes** (record `66`): four majors and
+    four minors. Six fixed, with tests:
+    - the address watcher could undo turning LAN mode off;
+    - a cancelled write could bring a forgotten device back;
+    - an interrupted certificate update could leave the wrong address in use;
+    - lifting a second finger ended the sidebar drag guard;
+    - malformed error labels;
+    - a failed pairing now asks for a new code, since the first is used up.
+
+    Two rejected after checking: writes outliving shutdown (`asyncio.run`
+    joins worker threads before the instance lock is released), and
+    certificate reloading on the event loop (0.3 ms).
+  - **Codex's recheck** (record `67`): all six resolved, both rejections
+    right. Two new minors, both fixed with tests: simultaneous requests each
+    recorded a device's hourly use, and a refused settings change moved a
+    damaged file.
+  - **Checks:** the full backend suite on the recheck's code, 4,869 passed
+    and 5 skipped. After the last two fixes, the LAN tests (95) pass; ruff,
+    format and bandit are clean; every `check:` script passes; lint at 76.
+  - **PR #36's first run:** Linux passed; one test each failed on Mac and
+    Windows, both faults in the tests:
+    - `test_same_key_renders_in_two_workspaces`, the unexplained failure from
+      November. A shared lock that two tasks had waited for stayed tied to
+      that test's event loop. Every test now starts with fresh locks. The app
+      has one event loop, so it isn't affected.
+    - the migration 0076 test compared `updated_at`, which a trigger changes,
+      so it failed when the second ticked over.
+  - **Not handled** (Fred's decision): `cryptography` has no Intel Mac build,
+    so installing from source there needs Rust and OpenSSL. README says so.
+**LAN mode.** Only these decisions exist so far:
+- Off by default. Admin's "Allow other devices on my network" switch needs
+  a restart, offered with "Restart now".
+- **Access: pair each device** (Fred). Admin shows a QR code and a short
+  code to type; paired devices are remembered and listed in Admin with
+  "Forget". The computer running NightCrate needs no pairing.
+- **Certificates: NightCrate's own certificate authority, trusted once per
+  device** (Fred), limited to local names. Trusted HTTPS keeps the copy
+  buttons, "Use my location" and the slideshow's screen wake lock working
+  on other devices, and keeps pairing encrypted on the Wi-Fi. The test
+  confirms that iPad and Android honour the limit.
+- Walkthroughs for each kind of device (iPad and iPhone, Android, Mac,
+  Windows) are served by NightCrate, opened from the pairing QR code.
+- **Confirmed by Fred on 2026-11-22** ("fine (for now at least)"), from
+  Claude's proposals:
+  - paired devices can do everything except install updates, change LAN
+    mode or manage devices;
+  - the server certificate covers the computer's `.local` name and is
+    renewed at restart when its address changes, without devices
+    reinstalling anything.
+- **Settings stay shared by every device** (Fred, 2026-11-22: "keep it
+  shared - and in fact that would be my preference anyway"). Sidebar
+  order, gallery and Messier views and the slideshow speed are saved in
+  the workspace, so a change on the iPad changes the Mac too. This is not
+  something to revisit in the tablet review. Rejected: display settings
+  per device.
+- **How devices connect** (Fred, 2026-11-22: "A"). The backend opens a
+  second, HTTPS door on one fixed port for other devices. The computer's
+  own window keeps its loopback connection unchanged. Certificates and
+  paired devices live in the app folder, not in a workspace. It is all
+  Python, so it works in the installed app and `make start`. It needs one
+  new library to make certificates (`cryptography`), checked early in a
+  test build. The certificate names the `.local` name and the current
+  addresses, so a device can connect by number when the name doesn't
+  resolve.
+  - Rejected: the Tauri shell doing the encryption (installed app only,
+    and more security code in Rust); HTTPS for the computer's own window
+    as well (it reworks the shell's trust of its own page and resets the
+    browser state saved on the computer).
+- **First visit from a new device** (Fred, 2026-11-22: "yes", to option A
+  as the simplest to follow on iOS and Android). The QR code opens a
+  plain setup page. It holds only that device's walkthrough and the
+  certificate, never data. After the certificate is installed, "Continue"
+  goes to the HTTPS door, which asks for the short code shown on the
+  computer, so the code only crosses the Wi-Fi encrypted.
+  - Rejected: no plain page, which means tapping past a "not private"
+    warning first.
+  - **The first-visit risk, corrected** (Codex's plan review,
+    2026-11-22). Someone already on the Wi-Fi during setup could swap in
+    their own certificate authority, with no name limit. The name limit
+    only covers NightCrate's real authority leaking. Fred accepted the
+    risk (2026-11-22: "A - I really want to keep the installation as
+    simple as possible - users are often older individuals that are not
+    going to do well with technical IT things"). The README states it
+    plainly. Rejected: an optional or a required fingerprint check.
+  - To confirm on a real iPad and Android phone: the name limit is
+    honoured, and the current Settings wording. iOS needs Safari for the
+    download. Android needs a screen lock, and Firefox on Android needs
+    its third-party certificate setting.
+- **When the router gives the computer a new address** (Fred,
+  2026-11-22: "yes, add all four"):
+  - Devices using the `.local` name are unaffected.
+  - Devices left on the number must pair again, but never reinstall the
+    certificate: the authority they trust names no address.
+  - Added to the design:
+    - re-pairing skips the certificate steps when the device already
+      trusts NightCrate;
+    - the server certificate follows address changes while running, not
+      only at restart;
+    - Admin names the old and new address and marks devices left on the
+      old one;
+    - an optional tip to reserve the computer's address in the router;
+    - re-pairing under the same name replaces the device's "old address"
+      entry in Admin (Fred, 2026-11-22, after asking why pairing belongs
+      to an address: browsers file cookies under the exact address, and a
+      web page can't search the network for the computer).
+
+**Home opens at once** (Fred, 2026-11-22). Fred: Home "takes too long
+(several seconds) to load … it just looks like the app is unresponsive and
+not loading (a blank screen)". The page should appear immediately and fill
+in, with a loading indicator. Nothing has been timed yet.
+- **When it happens** (Fred): in the browser, only on the first load
+  after the backend starts. After that, Home is instant. The backend log
+  shows start-up work running while the page waits. He hasn't tried the
+  installed app, which shows its own loading window during the same wait.
+- **So the wait is the backend's start-up, not Home.** On every start,
+  before it answers any request, the backend:
+  - runs the equipment seed and catalog loaders
+    (`db/workspace_upgrade.py`, `_load_seed_and_catalogs`);
+  - re-indexes and sweeps the thumbnail and sky-tile caches (`main.py`,
+    `_run_database_maintenance`).
+
+  The browser shows nothing until the backend answers its first health
+  check, which it retries up to 3 s apart (`frontend/src/App.tsx`). Home
+  then shows one small spinner until its whole summary arrives
+  (`frontend/src/pages/HomePage.tsx`). The first summary after a start may
+  be slower too: it builds every project's card to show three, and
+  astropy's constellation lookup runs on the event loop.
+- Direction:
+  - time each start-up step and the first Home load;
+  - show the page while the backend starts. The spec decides what it
+    shows before the backend has said whether a workspace is set up,
+    because the first run shows the setup wizard instead;
+  - render the date and every section heading at once, each section
+    saying "Loading…" until its data arrives;
+  - let the backend answer sooner by moving start-up work that needn't
+    come first until after it answers. Migrations and backups still finish
+    before anything reads the workspace, and each cache still re-indexes
+    before it sweeps orphans;
+  - keep one summary request unless one section dominates.
+- Upgrade path: nothing stored changes.
+
+**One workspace per request** (v0.46.0-R1; Fred, 2026-11-22: "fix the
+older issue with workspace switching"). From reading the code, not yet
+reproduced, it is worse than v0.46.0 recorded:
+- a switch during a request can write or delete files in the other
+  workspace's folder, not only mix a response. This affects plate solves,
+  adding or removing images, deleting a project, and crop thumbnails;
+- nothing stops a switch while a scan, frame analysis or plate solve runs;
+- other devices never notice a switch. Their later saves land in the new
+  workspace, where the same project number is a different project.
+- Direction:
+  - pin each request to the workspace it started in. `get_db_path()`,
+    `get_projects_root()` and `workspace_key()` read a value that
+    middleware sets per request, and background work inherits it;
+  - refuse a switch while long work runs, naming that work;
+  - responses carry the workspace. A page from the old one has its
+    requests refused and reloads with a short message;
+  - image URLs, solve images included, are checked the same way. The
+    browser-caching note in the development decisions says the server
+    ignores `ws`; update it;
+  - memory keyed by database ids is cleared on a switch, and the GPU
+    setting is applied again.
+- **Confirmed by Fred on 2026-11-22** ("this sounds fine"), from Claude's
+  proposals:
+  - a switch is refused, not queued, while work runs, and the message
+    names that work;
+  - other devices and other tabs reload by themselves with a one-line
+    notice. Typing in progress there is lost, which is accepted because it
+    couldn't be saved anyway. Rejected: a banner with a "Reload" button;
+  - a restart of the app alone doesn't reload pages.
+- Upgrade path: nothing stored changes.
+
+**From the start sweep (2026-11-22):** nothing has reached three releases.
+- v0.46.0-R1 is in this version's scope; its log in the v0.46.0 plan says
+  so.
+- v0.47.0-R1 and R2 stay parked, as Fred asked on 2026-11-12.
+- v0.55.0-C1 (the first release must be v0.55.0 or later): still
+  supported. `gh release list` is empty on 2026-11-22, and v0.55.0 is
+  merged.
+- v0.55.0-C2 (preview time on a 60 MP frame): no new evidence.
+- v0.55.0's open check of a N.I.N.A. or ASIAIR colour sub (the M101 sub:
+  nebula red, sky neutral after the stretch): no result is recorded. Fred
+  accepted v0.55.0 on 2026-11-18 without mentioning it. Asked Fred on
+  2026-11-22.
+
 ## v0.55.0 — Colour-camera subs and camera raw files
+
+Merged in [PR #35](https://github.com/fbaptiste/nightcrate/pull/35) on
+2026-11-18 (`b1ac7ed`).
 
 Started on 2026-11-17 from `main` at `aa9bb9c`, after v0.54.1 merged. Fred
 chose the number the same day; LAN mode moves to v0.56.0.
@@ -4668,27 +5156,7 @@ Version numbers are otherwise assigned when each version starts.
 
 ### LAN mode (v0.56.0)
 
-The second half of Distribution (Fred, 2026-11-14). Only these decisions
-exist so far; its spec follows v0.54.0.
-
-- Off by default. Admin's "Allow other devices on my network" switch needs
-  a restart, offered with "Restart now".
-- **Access: pair each device** (Fred). Admin shows a QR code and a short
-  code to type; paired devices are remembered and listed in Admin with
-  "Forget". The computer running NightCrate needs no pairing.
-- **Certificates: NightCrate's own certificate authority, trusted once per
-  device** (Fred), limited to local names. Trusted HTTPS keeps the copy
-  buttons, "Use my location" and the slideshow's screen wake lock working
-  on other devices, and keeps pairing encrypted on the Wi-Fi. The test
-  confirms that iPad and Android honour the limit.
-- Walkthroughs for each kind of device (iPad and iPhone, Android, Mac,
-  Windows) are served by NightCrate, opened from the pairing QR code.
-- Claude's proposals, to confirm in its spec:
-  - paired devices can do everything except install updates, change LAN
-    mode or manage devices;
-  - the server certificate covers the computer's `.local` name and is
-    renewed at restart when its address changes, without devices
-    reinstalling anything.
+In progress; see [v0.56.0](#v0560--lan-mode) above.
 
 ### Project images: file locations, watermarks and export (after Distribution)
 
@@ -4785,6 +5253,21 @@ sources.
   - keeping per-night controls for nights that weren't returned.
 
   Revisit if the page still feels slow.
+
+### Shutdown
+
+- **One budget for the whole shutdown** (v0.56.0-R2, deferred by
+  agreement in v0.56.0's independent review). The forced exit can cut
+  the lifespan's cleanup. The star-catalog and plate-solve shutdowns can
+  each wait 10 s, beyond the shell's 15 s kill. This predates v0.56.0,
+  and v0.56.0 widened the margin.
+  - **The residual risk:** a project-image refresh interrupted mid-write
+    can leave a partial derived picture
+    (`services/project_images.py:155`), which may not be regenerated
+    automatically. Source files and the database are not affected.
+  - **The next check:** a shared shutdown budget, and start-up detection
+    and repair of interrupted derived pictures (atomic writes would also
+    prevent them).
 
 ### Frame quality and consolidation
 

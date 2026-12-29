@@ -33,8 +33,8 @@ POLICY_PATH = Path(__file__).with_name("licence_policy.toml")
 LICENCE_TEXT_DIR = Path(__file__).with_name("licence-texts")
 NATIVE_SUFFIXES = (".dylib", ".dll", ".pyd", ".so")
 SOURCE_LICENCES = {"LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0-or-later"}
-GCC_RUNTIME_PREFIXES = ("libgcc_s", "libgfortran", "libquadmath")
-MSVC_RUNTIME_PREFIXES = ("vcruntime140", "msvcp140")
+GCC_RUNTIME_PREFIXES = ("libgcc_s", "libgfortran", "libgomp", "libquadmath")
+MSVC_RUNTIME_PREFIXES = ("vcruntime140", "msvcp140", "vcomp140")
 MSVC_SYSTEM_LIBRARY_NOTICE = (
     "GPLv3 §1 System Library; no Corresponding Source archive is required."
 )
@@ -162,7 +162,10 @@ def evaluate_licence(
     """Return the accepted alternative or fail with the component name."""
     policy = policy or load_policy()
     expression = _normalise_expression(expression, policy)
-    chosen = policy.get("choices", {}).get(_canonical(package))
+    choices = {
+        _canonical(name): choice for name, choice in policy.get("choices", {}).items()
+    }
+    chosen = choices.get(_canonical(package))
     if chosen:
         expression = chosen
     accepted = set(policy.get("accepted", []))
@@ -183,7 +186,9 @@ def bundled_native_component(
     package: str,
     filename: str,
     policy: dict[str, Any] | None = None,
-) -> dict[str, str] | None:
+    *,
+    package_version: str | None = None,
+) -> dict[str, Any] | None:
     """Return the reviewed component behind a wheel-owned native file.
 
     Packages with declarations fail closed: each native filename must match
@@ -219,13 +224,81 @@ def bundled_native_component(
             f"({components})"
         )
     rule = matches[0]
-    selected = evaluate_licence(rule["component"], rule["licence"], policy)
-    return {
-        "name": rule["component"],
-        "licence": rule["licence"],
-        "selected_licence": selected,
-        "source_url": rule["source_url"],
-    }
+    reviewed_version = rule.get("reviewed_version")
+    if reviewed_version is not None and package_version != reviewed_version:
+        installed = package_version or "<unknown>"
+        raise NoticeError(
+            f"{package}: installed version {installed} does not match reviewed "
+            f"version {reviewed_version}"
+        )
+
+    if rule.get("system_library"):
+        return {
+            "name": rule["component"],
+            "licence": "GPLv3 §1 System Library",
+            "selected_licence": "system",
+            "system_library": True,
+            "notice": MSVC_SYSTEM_LIBRARY_NOTICE,
+            "embedded_components": [],
+        }
+
+    def component(item: dict[str, Any], *, embedded: bool = False) -> dict[str, Any]:
+        if embedded and not item.get("notice_file"):
+            raise NoticeError(
+                f"{package}: embedded component {item['component']} has no licence file"
+            )
+        if embedded and reviewed_version is not None and not item.get("version"):
+            raise NoticeError(
+                f"{package}: embedded component {item['component']} has no reviewed version"
+            )
+        result = {
+            "name": item["component"],
+            "licence": item["licence"],
+            "selected_licence": evaluate_licence(
+                item["component"], item["licence"], policy
+            ),
+            "source_url": item["source_url"],
+        }
+        if item.get("version"):
+            result["version"] = item["version"]
+        if item.get("notice_file"):
+            result["notice_file"] = item["notice_file"]
+        return result
+
+    result = component(rule)
+    result["embedded_components"] = [
+        component(item, embedded=True) for item in rule.get("embedded", [])
+    ]
+    return result
+
+
+def _attach_bundled_licence_files(
+    component: dict[str, Any],
+    dist: metadata.Distribution,
+    licence_text_dir: Path = LICENCE_TEXT_DIR,
+) -> None:
+    available = {item["name"]: item for item in _distribution_licences(dist)}
+    reviewed_root = licence_text_dir.resolve()
+    for item in [component, *component.get("embedded_components", [])]:
+        notice_file = item.pop("notice_file", None)
+        if notice_file is None:
+            continue
+        notice = available.get(notice_file)
+        if notice is None:
+            reviewed_path = (reviewed_root / notice_file).resolve()
+            if (
+                not reviewed_path.is_relative_to(reviewed_root)
+                or not reviewed_path.is_file()
+            ):
+                raise NoticeError(
+                    f"{dist.metadata['Name']}: bundled component {item['name']} names "
+                    f"missing notice file {notice_file!r}"
+                )
+            notice = {
+                "name": notice_file,
+                "text": reviewed_path.read_text(encoding="utf-8", errors="replace"),
+            }
+        item["licence_files"] = [notice]
 
 
 def _is_standard_mpl_text(text: str) -> bool:
@@ -1466,9 +1539,24 @@ def inventory(
         except NoticeError as exc:
             raise NoticeError(f"{relative}: {exc}") from exc
         if owner["kind"] == "python":
-            component = bundled_native_component(owner["name"], path.name, policy)
+            dist = distributions[_canonical(owner["name"])]
+            component = bundled_native_component(
+                owner["name"],
+                path.name,
+                policy,
+                package_version=dist.version,
+            )
             if component is not None:
-                owner = {**owner, "bundled_component": component}
+                if component.get("system_library"):
+                    owner = {
+                        "kind": "system",
+                        "name": component["name"],
+                        "system_library": True,
+                        "notice": component["notice"],
+                    }
+                else:
+                    _attach_bundled_licence_files(component, dist)
+                    owner = {**owner, "bundled_component": component}
         owners.append(owner)
         natives.append(
             {
@@ -1752,11 +1840,30 @@ def _notices_text(
             lines.append(f"  Notice: {owner['notice']}")
         component = owner.get("bundled_component")
         if component:
-            lines.append(
-                f"  Bundled component: {component['name']} "
-                f"({component['licence']}, accepted as {component['selected_licence']})"
-            )
-            lines.append(f"  Component source: {component['source_url']}")
+            for embedded_index, bundled_component in enumerate(
+                [component, *component.get("embedded_components", [])]
+            ):
+                label = (
+                    "Bundled component" if embedded_index == 0 else "Embedded component"
+                )
+                bundled_version = (
+                    f" {bundled_component['version']}"
+                    if bundled_component.get("version")
+                    else ""
+                )
+                lines.append(
+                    f"  {label}: {bundled_component['name']}{bundled_version} "
+                    f"({bundled_component['licence']}, accepted as "
+                    f"{bundled_component['selected_licence']})"
+                )
+                lines.append(f"  Component source: {bundled_component['source_url']}")
+                for licence_file in _component_licence_files(
+                    bundled_component, licence_text_dir
+                ):
+                    add_licence_text(
+                        licence_file["text"],
+                        f"{item['path']} / {bundled_component['name']} ({licence_file['name']})",
+                    )
         if owner.get("source_url"):
             lines.append(f"  Source: {owner['source_url']}")
         for licence_file in owner.get("licence_files", []):

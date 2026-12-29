@@ -36,6 +36,7 @@ from nightcrate.api import (
     images,
     imaging_rules,
     ingest,
+    lan,
     locations,
     messier,
     phd2,
@@ -57,6 +58,8 @@ from nightcrate.api import (
     wishlist,
 )
 from nightcrate.api.diagnostics import RequestTrackingMiddleware
+from nightcrate.api.lan_access import LanAccessMiddleware
+from nightcrate.api.workspace_pin import WorkspacePinMiddleware
 from nightcrate.core import child_processes, runtime
 from nightcrate.core.app_config import load_config, workspace_db_path
 from nightcrate.core.compute import set_gpu_enabled
@@ -65,8 +68,9 @@ from nightcrate.core.instance_lock import InstanceLockHeld, acquire_instance_loc
 from nightcrate.core.test_hooks import busy_children
 from nightcrate.db.session import (
     WorkspaceUnavailable,
+    active_db_path_or_none,
+    adopt_workspace,
     get_db,
-    set_db_path,
     set_workspace_problem,
     workspace_problem,
 )
@@ -159,27 +163,19 @@ async def _run_database_maintenance() -> None:
     except _MAINT_EXPECTED_ERRS:
         startup_logger.warning("weather cache purge failed", exc_info=True)
     try:
-        from nightcrate.services.thumbnails import rehydrate_from_disk as rehydrate_thumbnails
-        from nightcrate.services.thumbnails import sync_orphan_files
+        from nightcrate.services.thumbnails import reconcile as reconcile_thumbnails
 
         async with get_db() as conn:
             conn.row_factory = aiosqlite.Row
-            await rehydrate_thumbnails(conn)
-            await sync_orphan_files(conn)
+            await reconcile_thumbnails(conn)
     except _MAINT_EXPECTED_ERRS:
         startup_logger.warning("thumbnail cache maintenance failed", exc_info=True)
     try:
-        from nightcrate.services.sky_tile_cache import (
-            rehydrate_from_disk as rehydrate_sky_tiles,
-        )
-        from nightcrate.services.sky_tile_cache import (
-            sync_orphan_files as sync_sky_tile_orphans,
-        )
+        from nightcrate.services.sky_tile_cache import reconcile as reconcile_sky_tiles
 
         async with get_db() as conn:
             conn.row_factory = aiosqlite.Row
-            await rehydrate_sky_tiles(conn)
-            await sync_sky_tile_orphans(conn)
+            await reconcile_sky_tiles(conn)
     except _MAINT_EXPECTED_ERRS:
         startup_logger.warning("sky-tile cache maintenance failed", exc_info=True)
 
@@ -232,7 +228,7 @@ async def lifespan(app: FastAPI):
                 except WorkspaceRefused as exc:
                     set_workspace_problem(exc.problem)
                 else:
-                    set_db_path(workspace_db_path(workspace))
+                    adopt_workspace(workspace_db_path(workspace))
                     runtime.last_activation_backup = result.backup_path
                     await _run_database_maintenance()
             await updates.record_first_run_version()
@@ -438,6 +434,8 @@ if not runtime.production:
     )
 
 app.add_middleware(RequestTrackingMiddleware)
+app.add_middleware(WorkspacePinMiddleware)
+app.add_middleware(LanAccessMiddleware)
 
 # Router order doesn't affect Swagger section order (openapi_tags controls that)
 app.include_router(files.router)
@@ -476,17 +474,19 @@ app.include_router(updates.router)
 app.include_router(app_activity.router)
 app.include_router(wishlist.router)
 app.include_router(diagnostics.router)
+app.include_router(lan.router)
 
 
 @app.get("/api/health", tags=["Administration"])
 async def health() -> dict:
     """Check application health, version, and database configuration status."""
-    config = load_config()
     problem = workspace_problem()
     return {
         "status": "ok",
         "version": runtime.app_version(),
-        "db_configured": config.db_configured and problem is None,
+        "db_configured": (
+            load_config().db_configured and active_db_path_or_none() is not None and problem is None
+        ),
         "install_kind": runtime.install_kind,
         "raw_files": raw_support.problem() or "available",
         "workspace_problem": dataclasses.asdict(problem) if problem is not None else None,

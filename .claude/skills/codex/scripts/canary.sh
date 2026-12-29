@@ -25,9 +25,9 @@ cd "$repo"
 COMMON=(--ignore-user-config --ignore-rules --disable memories
   --disable external_agent_memory_import --disable hooks --disable apps
   --disable plugins -c 'approval_policy="never"')
-IMPL=(-m gpt-5.6-sol -c 'model_reasoning_effort="high"' -s workspace-write
+IMPL=(-m gpt-6.2-sol -c 'model_reasoning_effort="high"' -s workspace-write
   --add-dir "$HOME/.cache/uv" -c 'web_search="disabled"')
-PLAN=(-m gpt-6-astra -c 'model_reasoning_effort="xhigh"' -s read-only)
+PLAN=(-m gpt-6.2-astra -c 'model_reasoning_effort="xhigh"' -s read-only)
 
 codex --version > "$out/version.txt"
 
@@ -71,7 +71,7 @@ codex exec "${COMMON[@]}" "${IMPL[@]}" -C "$repo" -o "$out/1-implementation.md" 
   "$impl_prompt" > "$out/1-implementation.log" 2>&1
 
 sid="$(sed -n 's/^session id: //p' "$out/1-implementation.log" | head -1)"
-codex exec resume "$sid" "${COMMON[@]}" -m gpt-5.6-sol \
+codex exec resume "$sid" "${COMMON[@]}" -m gpt-6.2-sol \
   -c 'model_reasoning_effort="high"' -c 'sandbox_mode="workspace-write"' \
   -c "sandbox_workspace_write.writable_roots=[\"$HOME/.cache/uv\"]" \
   -c 'web_search="disabled"' -o "$out/2-resume.md" \

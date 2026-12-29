@@ -22,7 +22,7 @@ from astropy.io import fits
 from httpx import ASGITransport, AsyncClient
 
 from nightcrate.api import project_solve as project_solve_api
-from nightcrate.db.session import get_db
+from nightcrate.db.session import get_db, workspace_identity
 from nightcrate.main import app
 from nightcrate.services import solve_operations
 from nightcrate.services.plate_solve_models import (
@@ -1076,7 +1076,7 @@ class TestCreateSolve:
             solve_task.cancel()
             await asyncio.sleep(0)
 
-            lock = project_solve_api._project_solve_locks[pid]
+            lock = project_solve_api._project_solve_locks[(workspace_identity(), pid)]
             assert lock.locked()
             assert solve_operations.active_operation() is not None
             assert solve_operations.active_operation().operation_id == operation_id
