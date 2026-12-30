@@ -137,6 +137,30 @@ async def test_create_custom_requires_two_points(client):
 
 
 @pytest.mark.anyio
+async def test_custom_points_sharing_a_bearing_are_refused(client):
+    loc_id = await _make_location(client)
+    before = (await client.get(f"/api/locations/{loc_id}/horizons")).json()
+    custom = {
+        "name": "Wall",
+        "type": "custom",
+        "points": [
+            {"azimuth_deg": 10.0, "altitude_deg": 5.0},
+            {"azimuth_deg": 10.0, "altitude_deg": 25.0},
+            {"azimuth_deg": 50.0, "altitude_deg": 25.0},
+        ],
+    }
+    created = await client.post(f"/api/locations/{loc_id}/horizons", json=custom)
+    replaced = await client.put(
+        f"/api/locations/{loc_id}/horizons",
+        json={"horizons": [{**custom, "is_default": True}]},
+    )
+    for resp in (created, replaced):
+        assert resp.status_code == 422
+        assert "same bearing" in resp.text
+    assert (await client.get(f"/api/locations/{loc_id}/horizons")).json() == before
+
+
+@pytest.mark.anyio
 async def test_create_second_custom_conflicts(client):
     loc_id = await _make_location(client)
     first = await client.post(
@@ -271,10 +295,11 @@ async def test_delete_non_default_preserves_default(client):
 
 
 @pytest.mark.anyio
-async def test_import_creates_custom_horizon(client):
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+async def test_import_creates_custom_horizon(client, encoding):
     loc_id = await _make_location(client)
-    file_text = "# NINA\n0 10\n90 20\n180 5\n270 15\n"
-    files = {"file": ("backyard.hrz", file_text.encode("utf-8"), "text/plain")}
+    file_text = "0 10\n90 20\n180 5\n270 15\n"
+    files = {"file": ("backyard.hrz", file_text.encode(encoding), "text/plain")}
     resp = await client.post(f"/api/locations/{loc_id}/horizons/import", files=files)
     assert resp.status_code == 200, resp.text
     body = resp.json()

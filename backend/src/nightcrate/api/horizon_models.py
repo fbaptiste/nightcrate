@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 
 class HorizonPointModel(BaseModel):
     azimuth_deg: float = Field(ge=0.0, lt=360.0)
     altitude_deg: float = Field(ge=-5.0, le=90.0)
+
+
+def _distinct_bearings(points: list[HorizonPointModel]) -> list[HorizonPointModel]:
+    # The editor separates points that meet; the table allows one per bearing.
+    if len({p.azimuth_deg for p in points}) != len(points):
+        raise ValueError("Two horizon points have the same bearing. Move one slightly.")
+    return points
+
+
+HorizonPoints = Annotated[list[HorizonPointModel], AfterValidator(_distinct_bearings)]
 
 
 class HorizonCreate(BaseModel):
@@ -25,7 +35,7 @@ class HorizonCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     type: Literal["artificial", "custom"]
     flat_altitude_deg: float | None = Field(default=None, ge=-5.0, le=90.0)
-    points: list[HorizonPointModel] | None = None
+    points: HorizonPoints | None = None
     source: Literal["imported", "drawn"] | None = None
     source_filename: str | None = None
     notes: str | None = None
@@ -59,7 +69,7 @@ class HorizonUpdate(BaseModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=80)
     flat_altitude_deg: float | None = Field(default=None, ge=-5.0, le=90.0)
-    points: list[HorizonPointModel] | None = None
+    points: HorizonPoints | None = None
     notes: str | None = None
     is_default: bool | None = None
 
@@ -119,7 +129,7 @@ class HorizonReplaceItem(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     type: Literal["artificial", "custom"]
     flat_altitude_deg: float | None = Field(default=None, ge=-5.0, le=90.0)
-    points: list[HorizonPointModel] | None = None
+    points: HorizonPoints | None = None
     source: Literal["imported", "drawn"] | None = None
     source_filename: str | None = None
     notes: str | None = None

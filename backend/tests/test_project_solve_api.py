@@ -634,6 +634,31 @@ class TestCreateSolve:
         image = await client.get(f"/api/projects/{pid}/solve/image/full")
         assert image.content == b"new"
 
+    async def test_replace_never_adds_to_the_chosen_main_targets(self, client: AsyncClient):
+        """The guess is only for a project without main targets."""
+        big, small = await _seed_two_dsos()
+        pid = await _make_project(client, "Chosen Target")
+        dsos = [
+            _dso_dict(big, "M 101", 210.0, 54.0, 28.0),
+            _dso_dict(small, "NGC 5474", 210.1, 54.05, 4.8),
+        ]
+
+        async def solve(name: str, **extra) -> set[int]:
+            with _mock_solve(dsos):
+                response = await client.post(
+                    f"/api/projects/{pid}/solve", json=_solve_payload(name, **extra)
+                )
+            assert response.status_code == 200, response.text
+            return {item["dso_id"] for item in response.json()["objects"] if item["is_main"]}
+
+        assert await solve("/fake/a.fits") == {big}
+        for dso, main in ((small, True), (big, False)):
+            changed = await client.put(
+                f"/api/projects/{pid}/solve/objects/{dso}", json={"is_main": main}
+            )
+            assert changed.status_code == 200, changed.text
+        assert await solve("/fake/b.fits", replace=True) == {small}
+
     async def test_failed_solve_and_render_keep_old_generation(self, client: AsyncClient):
         pid = await _make_project(client, "Replace Failures")
         with _mock_solve([], renderer=_renderer(b"old")):

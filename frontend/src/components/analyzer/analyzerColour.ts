@@ -1,3 +1,5 @@
+import type { ExtensionInfo } from "@/api/images";
+
 export type PatternName = "RGGB" | "GRBG" | "GBRG" | "BGGR";
 export type PatternChoice = "" | PatternName;
 
@@ -7,6 +9,11 @@ export interface PatternOption {
 }
 
 const PATTERNS: readonly PatternName[] = ["RGGB", "GRBG", "GBRG", "BGGR"];
+
+export function initialHdu(extensions: readonly { has_image: boolean; index: number }[]) {
+  const images = extensions.filter((extension) => extension.has_image);
+  return images.length === 1 ? images[0].index : 0;
+}
 
 export function analyzerImageKey(path: string, hdu: number): string {
   return `${path}::${hdu}`;
@@ -18,6 +25,13 @@ export function shouldResetPatternChoice(
   hdu: number,
 ): boolean {
   return previousKey !== analyzerImageKey(path, hdu);
+}
+
+export function patternForExtension(
+  extension: ExtensionInfo | undefined,
+  choice: PatternChoice | null,
+): PatternChoice | null {
+  return extension?.has_image && extension.colour?.kind === "mono" ? choice : null;
 }
 
 export function patternOptions(suggested?: string | null): PatternOption[] {
@@ -34,6 +48,8 @@ export function patternOptions(suggested?: string | null): PatternOption[] {
 }
 
 export interface InspectorValue {
+  x: number;
+  y: number;
   K: number;
   units: string;
   site_colour?: string | null;
@@ -54,19 +70,25 @@ export function pixelPlaceholderData<T>(
     : undefined;
 }
 
-export function inspectorLabel(pixel: InspectorValue | null | undefined): string {
+export function inspectorLabel(
+  pixel: InspectorValue | null | undefined,
+  hovered?: { x: number; y: number },
+): string {
   if (!pixel) return "Move over the image to inspect a pixel";
   const value = pixel.units === "adu"
     ? `${Math.round(pixel.K).toLocaleString("en-US")} ADU`
     : pixel.K.toFixed(3);
   const colour = pixel.site_colour?.toLowerCase();
-  return colour === "r" || colour === "red"
+  const label = colour === "r" || colour === "red"
     ? `${value}, under a red filter`
     : colour === "g" || colour === "green"
       ? `${value}, under a green filter`
       : colour === "b" || colour === "blue"
         ? `${value}, under a blue filter`
         : value;
+  return hovered && (pixel.x !== hovered.x || pixel.y !== hovered.y)
+    ? `${label} (${pixel.x}, ${pixel.y})`
+    : label;
 }
 
 export interface MetadataCardLike {

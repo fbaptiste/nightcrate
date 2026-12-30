@@ -22,6 +22,12 @@ export const WEATHER_DETAIL_LABEL_WIDTH =
 export const WEATHER_ROW_COLUMNS = `${WEATHER_ROW_DATE_WIDTH}px ${WEATHER_ROW_VERDICT_WIDTH}px minmax(420px, 1fr) ${WEATHER_ROW_SUMMARY_WIDTH}px`;
 export const WEATHER_ROW_TABLET_COLUMNS = `${WEATHER_ROW_DATE_WIDTH}px ${WEATHER_ROW_VERDICT_WIDTH}px minmax(0, 1fr)`;
 
+export function cloudAgreementText(combination: Night["cloud_combination"]): string {
+  return combination === "majority"
+    ? "Cloud forecasts agree hour by hour"
+    : "Cloud forecasts agree on the session result";
+}
+
 export function formatNightDate(date: string): string {
   return new Intl.DateTimeFormat(undefined, {
     weekday: "short",
@@ -63,8 +69,14 @@ export function buildClock(nights: Night[]): ClockColumn[] {
       if (endBase <= start) endBase += 24;
       first = Math.min(first, start);
       last = Math.max(last, endBase + (endMinutes > 0 ? 1 : 0));
+      // Imaging controls can extend the returned forecast beyond the gear times.
+      for (const hour of night.hours) {
+        const offset = minutesFromNoon(hour.time.slice(11, 16)) / 60;
+        first = Math.min(first, offset);
+        last = Math.max(last, offset + 1);
+      }
     }
-    const length = Math.max(0, last - first);
+    const length = Math.min(24, Math.max(0, last - first));
     return Array.from({ length }, (_, index) => {
       const hour = (first + index + 12) % 24;
       const time = `${String(hour).padStart(2, "0")}:00`;
@@ -153,7 +165,12 @@ export function reasonText(reason: Reason, units: WeatherUnits): string {
     case "clear_fraction": return `${value}% of dark time usable — you need at least ${limit}%${suffix}`;
     case "min_hours": return `Usable time: ${value} h — you need at least ${limit} h${suffix}`;
     case "gap": return `No usable time for ${value} h from ${start} — longest interruption allowed is ${limit} h${suffix}`;
-    case "no_window": return `No usable stretch of ${limit} h — longest is ${value} h${suffix}`;
+    case "no_window": {
+      const roundedTogether = compact(reason.value) === limit;
+      const longest = roundedTogether ? `${prefix}${reason.value}` : value;
+      const required = roundedTogether ? reason.limit : limit;
+      return `No usable stretch of ${required} h — longest is ${longest} h${suffix}`;
+    }
     case "short_window": return `Usable for your session: ${start}–${end}`;
     case "clear_all_night": return "Usable all night";
     case "clear_with_gaps": return `${REQUIREMENTS[reason.requirement ?? "unknown"] ?? reason.requirement ?? "Not usable"} ${start}–${end}`;

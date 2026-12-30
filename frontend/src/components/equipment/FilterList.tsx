@@ -19,11 +19,13 @@ function FilterForm({
   item,
   onClose,
   onSaved,
+  defaultMine,
 }: {
   open: boolean;
   item: Filter | null;
   onClose: () => void;
   onSaved: () => void;
+  defaultMine: boolean;
 }) {
   return (
     <FilterFormDialog
@@ -31,6 +33,7 @@ function FilterForm({
       filter={item}
       onClose={onClose}
       onSaved={onSaved}
+      defaultMine={defaultMine}
     />
   );
 }

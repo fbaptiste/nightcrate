@@ -103,7 +103,11 @@ def coerce_binning(binning_x: int | None, binning_y: int | None) -> int | None:
 
 
 async def derive_sessions(
-    conn: aiosqlite.Connection, project_id: int, *, tz_name: str | None
+    conn: aiosqlite.Connection,
+    project_id: int,
+    *,
+    tz_name: str | None,
+    keep_unchanged: bool = False,
 ) -> DerivationSummary:
     """Rebuild the project's ``source='auto'`` sessions from its cataloged lights.
 
@@ -177,36 +181,45 @@ async def derive_sessions(
             num_subs=1,
         )
 
-    cursor = await conn.execute(
-        "DELETE FROM project_session WHERE project_id = ? AND source = 'auto'",
-        (project_id,),
-    )
-    summary.sessions_replaced = cursor.rowcount if cursor.rowcount > 0 else 0
-
-    # Sorted so re-deriving an unchanged catalog produces the same row order,
-    # which keeps the Sessions tab stable and makes the tests comparable.
-    for key in sorted(groups, key=_sort_key):
-        session = groups[key]
-        await conn.execute(
-            "INSERT INTO project_session "
-            "(project_id, rig_id, rig_setup_id, line_name, filter_label, "
-            "exposure_seconds, gain, iso, num_subs, binning, session_date, source) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'auto')",
-            (
-                project_id,
-                session.rig_id,
-                session.rig_setup_id,
-                session.line_name,
-                session.filter_label,
-                session.exposure_seconds,
-                session.gain,
-                session.iso,
-                session.num_subs,
-                session.binning,
-                session.night,
-            ),
+    batches = [
+        (
+            session.rig_id,
+            session.rig_setup_id,
+            session.line_name,
+            session.filter_label,
+            session.exposure_seconds,
+            session.gain,
+            session.iso,
+            session.num_subs,
+            session.binning,
+            session.night,
         )
-    summary.sessions_created = len(groups)
+        for session in (groups[key] for key in sorted(groups, key=_sort_key))
+    ]
+    columns = (
+        "rig_id, rig_setup_id, line_name, filter_label, exposure_seconds, "
+        "gain, iso, num_subs, binning, session_date"
+    )
+    unchanged = False
+    if keep_unchanged:
+        cursor = await conn.execute(
+            f"SELECT {columns} FROM project_session "  # nosec B608 - fixed column list
+            "WHERE project_id = ? AND source = 'auto' ORDER BY id",
+            (project_id,),
+        )
+        unchanged = [tuple(row) for row in await cursor.fetchall()] == batches
+    if not unchanged:
+        cursor = await conn.execute(
+            "DELETE FROM project_session WHERE project_id = ? AND source = 'auto'",
+            (project_id,),
+        )
+        summary.sessions_replaced = cursor.rowcount if cursor.rowcount > 0 else 0
+        await conn.executemany(
+            f"INSERT INTO project_session (project_id, {columns}, source) "  # nosec B608
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'auto')",
+            [(project_id, *batch) for batch in batches],
+        )
+        summary.sessions_created = len(batches)
 
     cursor = await conn.execute(
         "SELECT COUNT(*) AS n FROM project_session WHERE project_id = ? AND source = 'manual'",
@@ -247,7 +260,7 @@ async def refresh_auto_sessions(
     auto_count = row["auto_count"] or 0
     manual_count = row["manual_count"] or 0
     if auto_count > 0 or manual_count == 0:
-        return await derive_sessions(conn, project_id, tz_name=tz_name)
+        return await derive_sessions(conn, project_id, tz_name=tz_name, keep_unchanged=True)
     return None
 
 

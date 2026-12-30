@@ -106,6 +106,7 @@ export function formatDate(value: string, options?: Intl.DateTimeFormatOptions):
   return new Intl.DateTimeFormat("en-GB", options ?? {
     day: "numeric",
     month: "long",
+    year: "numeric",
   }).format(localDate(value));
 }
 

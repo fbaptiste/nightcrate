@@ -56,7 +56,6 @@ import MoveDownIcon from "@mui/icons-material/MoveDown";
 import StarIcon from "@mui/icons-material/Star";
 import {
   useFavoritesFull,
-  useRemoveFavorite,
   useDeletePlan,
   useReorderFavorites,
   useSectionMutations,
@@ -66,12 +65,14 @@ import {
   type ReorderItem,
 } from "@/api/wishlist";
 import { displayDsoType, dsoTypeColor } from "@/lib/dsoTypeNames";
+import { errorText } from "@/lib/errorText";
 import { displayConstellation } from "@/lib/constellations";
 import { RIG_ORANGE } from "@/lib/rigColors";
 import PlanAssignmentEditor from "./PlanAssignmentEditor";
 import PlanSparkline from "./PlanSparkline";
 import ThumbnailCell from "./ThumbnailCell";
 import WishlistCalendarView from "./WishlistCalendarView";
+import { useRemoveFromWishlist } from "./useRemoveFromWishlist";
 import NotListedTag from "@/components/dso/NotListedTag";
 import NameWithAlternates from "@/components/common/NameWithAlternates";
 
@@ -84,6 +85,8 @@ interface PlanAssignmentEditorState {
 }
 
 const UNSECTIONED_ID = "__unsectioned__";
+const EMPTY_ITEMS: FavoriteFullItem[] = [];
+const EMPTY_SECTIONS: SectionResponse[] = [];
 
 interface SectionGroup {
   id: string;
@@ -134,17 +137,18 @@ export default function WishlistTab() {
     dsoId: null,
     planId: null,
   });
-  const { data, isLoading } = useFavoritesFull();
-  const removeFavorite = useRemoveFavorite();
+  const { data, isLoading, isError, error, refetch, isFetching } = useFavoritesFull();
+  const { requestRemove, confirmDialog } = useRemoveFromWishlist();
   const deletePlan = useDeletePlan();
   const reorderFavorites = useReorderFavorites();
   const sectionMutations = useSectionMutations();
 
-  const items = data?.items ?? [];
-  const sections = data?.sections ?? [];
+  const items = data?.items ?? EMPTY_ITEMS;
+  const sections = data?.sections ?? EMPTY_SECTIONS;
   const unassigned = items.filter((i) => !isFullyPlanned(i));
 
   const [localGroups, setLocalGroups] = useState<SectionGroup[]>([]);
+  const beforeDrag = useRef<SectionGroup[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
 
@@ -166,17 +170,6 @@ export default function WishlistTab() {
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
-  const findContainer = useCallback(
-    (id: string): string | null => {
-      if (id.startsWith("section-") || id === UNSECTIONED_ID) return id;
-      for (const g of localGroups) {
-        if (g.items.some((i) => `item-${i.dso.dso_id}` === id)) return g.id;
-      }
-      return null;
-    },
-    [localGroups],
-  );
-
   const activeItem = useMemo(() => {
     if (!activeId || !activeId.startsWith("item-")) return null;
     const dsoId = Number(activeId.replace("item-", ""));
@@ -188,42 +181,42 @@ export default function WishlistTab() {
   }, [activeId, localGroups]);
 
   function handleDragStart(event: DragStartEvent) {
+    beforeDrag.current = localGroups;
     setActiveId(String(event.active.id));
   }
 
-  function handleDragOver(event: DragOverEvent) {
-    const { active, over } = event;
-    if (!over) return;
-    const activeIdStr = String(active.id);
-    const overIdStr = String(over.id);
-    if (!activeIdStr.startsWith("item-")) return;
+  function cancelDrag() {
+    setActiveId(null);
+    setLocalGroups(beforeDrag.current);
+  }
 
-    const activeContainer = findContainer(activeIdStr);
-    let overContainer = findContainer(overIdStr);
-    if (overIdStr.startsWith("section-") || overIdStr === UNSECTIONED_ID) {
-      overContainer = overIdStr;
-    }
-    if (!activeContainer || !overContainer || activeContainer === overContainer) return;
+  function moveItem(groups: SectionGroup[], activeIdStr: string, overIdStr: string, preview: boolean) {
+    const findContainer = (id: string) => groups.find((g) =>
+      g.id === id || g.items.some((i) => `item-${i.dso.dso_id}` === id),
+    );
+    const source = findContainer(activeIdStr);
+    const target = findContainer(overIdStr);
+    if (!source || !target || (preview && source === target)) return groups;
 
-    setLocalGroups((prev) => {
-      const activeGroupIdx = prev.findIndex((g) => g.id === activeContainer);
-      const overGroupIdx = prev.findIndex((g) => g.id === overContainer);
-      if (activeGroupIdx === -1 || overGroupIdx === -1) return prev;
+    const from = [...source.items];
+    const to = source === target ? from : [...target.items];
+    const oldIdx = from.findIndex((i) => `item-${i.dso.dso_id}` === activeIdStr);
+    const newIdx = to.findIndex((i) => `item-${i.dso.dso_id}` === overIdStr);
+    if (oldIdx === -1 || (source === target && newIdx === -1)) return groups;
 
-      const activeItems = [...prev[activeGroupIdx].items];
-      const overItems = [...prev[overGroupIdx].items];
-      const itemIdx = activeItems.findIndex((i) => `item-${i.dso.dso_id}` === activeIdStr);
-      if (itemIdx === -1) return prev;
-
-      const [moved] = activeItems.splice(itemIdx, 1);
-      const overItemIdx = overItems.findIndex((i) => `item-${i.dso.dso_id}` === overIdStr);
-      overItems.splice(overItemIdx >= 0 ? overItemIdx : overItems.length, 0, moved);
-
-      const next = [...prev];
-      next[activeGroupIdx] = { ...next[activeGroupIdx], items: activeItems };
-      next[overGroupIdx] = { ...next[overGroupIdx], items: overItems };
-      return next;
+    const [moved] = from.splice(oldIdx, 1);
+    to.splice(newIdx === -1 ? to.length : newIdx, 0, moved);
+    return groups.map((group) => {
+      if (group === source) return { ...group, items: from };
+      if (group === target) return { ...group, items: to };
+      return group;
     });
+  }
+
+  function handleDragOver({ active, over }: DragOverEvent) {
+    if (over && String(active.id).startsWith("item-")) {
+      setLocalGroups(moveItem(localGroups, String(active.id), String(over.id), true));
+    }
   }
 
   function handleMoveSection(sectionDbId: number, direction: "up" | "down") {
@@ -239,53 +232,30 @@ export default function WishlistTab() {
 
   function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
+    if (!over || active.id === over.id) {
+      cancelDrag();
+      return;
+    }
     setActiveId(null);
-    if (!over || active.id === over.id) return;
 
     const activeIdStr = String(active.id);
     const overIdStr = String(over.id);
 
     if (activeIdStr.startsWith("item-")) {
-      const container = findContainer(activeIdStr);
-      const overContainer = findContainer(overIdStr);
-      if (container && container === overContainer) {
-        setLocalGroups((prev) => {
-          const gIdx = prev.findIndex((g) => g.id === container);
-          if (gIdx === -1) return prev;
-          const items = [...prev[gIdx].items];
-          const oldIdx = items.findIndex((i) => `item-${i.dso.dso_id}` === activeIdStr);
-          const newIdx = items.findIndex((i) => `item-${i.dso.dso_id}` === overIdStr);
-          if (oldIdx === -1 || newIdx === -1) return prev;
-          const [moved] = items.splice(oldIdx, 1);
-          items.splice(newIdx, 0, moved);
-          const next = [...prev];
-          next[gIdx] = { ...next[gIdx], items };
-          return next;
-        });
-      }
-      persistOrder();
-    }
-  }
-
-  function persistOrder() {
-    setTimeout(() => {
-      setLocalGroups((current) => {
-        const reorderItems: ReorderItem[] = [];
-        for (const group of current) {
-          for (let i = 0; i < group.items.length; i++) {
-            reorderItems.push({
-              dso_id: group.items[i].dso.dso_id,
-              section_id: group.sectionDbId,
-              sort_order: i,
-            });
-          }
-        }
-        if (reorderItems.length > 0) {
-          reorderFavorites.mutate(reorderItems);
-        }
-        return current;
+      const previous = beforeDrag.current;
+      const next = moveItem(previous, activeIdStr, overIdStr, false);
+      setLocalGroups(next);
+      const order: ReorderItem[] = next.flatMap((group) =>
+        group.items.map((item, index) => ({
+          dso_id: item.dso.dso_id,
+          section_id: group.sectionDbId,
+          sort_order: index,
+        })),
+      );
+      reorderFavorites.mutate(order, {
+        onError: () => setLocalGroups(previous),
       });
-    }, 0);
+    }
   }
 
   function handleAddSection() {
@@ -297,6 +267,17 @@ export default function WishlistTab() {
       <Box sx={{ p: 4, textAlign: "center" }}>
         <Typography color="text.secondary">Loading wishlist...</Typography>
       </Box>
+    );
+  }
+
+  if (isError && !data) {
+    return (
+      <Stack alignItems="center" spacing={1} sx={{ p: 4 }}>
+        <Typography role="alert" color="error">
+          Could not load wishlist. {errorText(error, "Please try again.")}
+        </Typography>
+        <Button disabled={isFetching} onClick={() => void refetch()}>Retry</Button>
+      </Stack>
     );
   }
 
@@ -355,7 +336,7 @@ export default function WishlistTab() {
                     key={fav.dso.dso_id}
                     item={fav}
                     sections={sections}
-                    onRemoveFavorite={() => removeFavorite.mutate(fav.dso.dso_id)}
+                    onRemoveFavorite={() => requestRemove(fav.dso.dso_id)}
                     onAddPlan={() => setEditorState({ open: true, dsoId: fav.dso.dso_id, planId: null })}
                     onEditPlan={(planId) => setEditorState({ open: true, dsoId: fav.dso.dso_id, planId })}
                     onDeletePlan={(planId) => deletePlan.mutate(planId)}
@@ -390,6 +371,7 @@ export default function WishlistTab() {
                 onDragStart={handleDragStart}
                 onDragOver={handleDragOver}
                 onDragEnd={handleDragEnd}
+                onDragCancel={cancelDrag}
               >
                 <Stack gap={2}>
                   {/* General (pinned, not sortable as a section) */}
@@ -402,7 +384,7 @@ export default function WishlistTab() {
                       onToggleCollapse={() => toggleCollapse(UNSECTIONED_ID)}
                       onRename={() => {}}
                       onDelete={() => {}}
-                      onRemoveFavorite={(dsoId) => removeFavorite.mutate(dsoId)}
+                      onRemoveFavorite={(dsoId) => requestRemove(dsoId)}
                       onAddPlan={(dsoId) => setEditorState({ open: true, dsoId, planId: null })}
                       onEditPlan={(dsoId, planId) => setEditorState({ open: true, dsoId, planId })}
                       onDeletePlan={(planId) => deletePlan.mutate(planId)}
@@ -426,7 +408,7 @@ export default function WishlistTab() {
                         onDelete={() => {
                           if (group.sectionDbId) sectionMutations.remove.mutate(group.sectionDbId);
                         }}
-                        onRemoveFavorite={(dsoId) => removeFavorite.mutate(dsoId)}
+                        onRemoveFavorite={(dsoId) => requestRemove(dsoId)}
                         onAddPlan={(dsoId) => setEditorState({ open: true, dsoId, planId: null })}
                         onEditPlan={(dsoId, planId) => setEditorState({ open: true, dsoId, planId })}
                         onDeletePlan={(planId) => deletePlan.mutate(planId)}
@@ -469,6 +451,8 @@ export default function WishlistTab() {
         />
       )}
       </Box>
+
+      {confirmDialog}
 
       {editorState.dsoId != null && (() => {
         const fav = items.find((i) => i.dso.dso_id === editorState.dsoId);

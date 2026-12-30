@@ -459,6 +459,8 @@ export interface TelescopeConfigurationCreate {
 }
 
 export interface TelescopeCreate {
+  configurations?: (Omit<TelescopeConfigurationCreate, "telescope_id"> & { id?: number })[];
+  retire_configuration_ids?: number[];
   manufacturer_id: number;
   optical_design_id?: number | null;
   is_mine?: boolean;
@@ -481,6 +483,8 @@ export interface FilterPassbandCreate {
 }
 
 export interface FilterCreate {
+  passbands?: (Omit<FilterPassbandCreate, "filter_id"> & { id?: number; line_name: string })[];
+  retire_passband_ids?: number[];
   manufacturer_id: number;
   filter_type_id: number;
   model_name: string;

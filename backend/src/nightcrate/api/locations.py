@@ -472,9 +472,14 @@ async def update_location(location_id: int, body: LocationUpdate):
         if "name" in updates and updates["name"]:
             updates["name"] = updates["name"].strip()
 
-        # Recompute geo_timezone if coordinates changed AND caller didn't
-        # override it explicitly. An explicit value in the request wins.
-        if ("latitude" in updates or "longitude" in updates) and "geo_timezone" not in updates:
+        # Look geo_timezone up again only when the site moved or has none: the
+        # form resends the position on every save, and a hand-corrected zone
+        # must survive that. An explicit value in the request wins.
+        moved = any(
+            field in updates and updates[field] != existing_row[field]
+            for field in ("latitude", "longitude")
+        )
+        if (moved or existing_row["geo_timezone"] is None) and "geo_timezone" not in updates:
             lat = updates.get("latitude", existing_row["latitude"])
             lon = updates.get("longitude", existing_row["longitude"])
             updates["geo_timezone"] = _lookup_geo_timezone(lat, lon)

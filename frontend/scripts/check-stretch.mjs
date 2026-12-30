@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+const controls = await readFile("src/components/fits/StretchControls.tsx", "utf8");
+assert.doesNotMatch(controls, /params\.midtone <=|params\.midtone >=|midtone: Math.max\(params.shadow/);
+const { changeStretch, autoStretchMode } = await import("../src/lib/stretch.ts");
+const original = {shadow:0.2, midtone:0.01, highlight:0.8};
+assert.deepEqual(changeStretch(original, "shadow", 0.4), {...original, shadow:0.4});
+assert.deepEqual(changeStretch(original, "midtone", 0.005), {...original, midtone:0.005});
+assert.deepEqual(changeStretch(original, "highlight", 0.5), {...original, highlight:0.5});
+assert.ok(changeStretch(original, "shadow", 1).shadow < original.highlight);
+assert.ok(changeStretch(original, "highlight", 0).highlight > original.shadow);
+const stats = { color:true, channels: [1,2,3], linked_stf:original, mid_range_fraction:0 };
+assert.equal(autoStretchMode(stats), "unlinked");
+assert.equal(autoStretchMode({...stats, mid_range_fraction:0.1}), "linear");
+assert.equal(autoStretchMode({...stats, linked_stf:{...original, midtone:0.1}}), "linear");
+assert.equal(autoStretchMode({...stats, color:false}), "linked");

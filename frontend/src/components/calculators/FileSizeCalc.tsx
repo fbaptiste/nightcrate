@@ -63,6 +63,7 @@ export default function FileSizeCalc() {
 
   useEffect(() => {
     if (parsed === null) {
+      setResponse(null);
       setError("Enter valid positive numbers for all fields.");
       return;
     }
@@ -75,6 +76,7 @@ export default function FileSizeCalc() {
       })
       .catch(() => {
         if (cancelled) return;
+        setResponse(null);
         setError("Calculation failed, check inputs.");
       });
     return () => {

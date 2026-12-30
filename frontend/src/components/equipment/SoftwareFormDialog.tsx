@@ -33,6 +33,7 @@ interface SoftwareFormDialogProps {
   item: Software | null;
   onClose: () => void;
   onSaved: () => void;
+  defaultMine?: boolean;
 }
 
 const SOFTWARE_CATEGORIES = [
@@ -78,6 +79,7 @@ export default function SoftwareFormDialog({
   item,
   onClose,
   onSaved,
+  defaultMine = false,
 }: SoftwareFormDialogProps) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -92,11 +94,11 @@ export default function SoftwareFormDialog({
   useEffect(() => {
     if (open) {
       setForm(item ? softwareToForm(item) : emptyForm());
-      setIsMine(item?.is_mine ?? false);
+      setIsMine(item?.is_mine ?? defaultMine);
       setVersions(item?.versions ?? []);
       setErrors({});
     }
-  }, [open, item]);
+  }, [open, item, defaultMine]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));

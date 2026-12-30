@@ -6,14 +6,15 @@ import asyncio
 import logging
 import shutil
 import tempfile
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
-from nightcrate.api._common import bool_fields, get_or_404, row_to_dict
+from nightcrate.api._common import bool_fields, drain_on_cancel, get_or_404, row_to_dict
 from nightcrate.api.project_models import (
     AddImagesRequest,
     ImageNotesUpdate,
@@ -637,17 +638,49 @@ async def restore_project(project_id: int) -> ProjectResponse:
         return await _fetch_project_with_images(conn, project_id)
 
 
-@router.delete("/{project_id}/permanent", status_code=204)
-async def permanently_delete_project(project_id: int) -> None:
+@router.delete(
+    "/{project_id}/permanent", status_code=204, responses={200: {"description": "Files remain"}}
+)
+async def permanently_delete_project(project_id: int) -> Response:
     """Hard-delete a project, its images, and all on-disk files."""
     async with get_db() as conn:
         await get_or_404(conn, "project", project_id, "Project")
-        await conn.execute("DELETE FROM project WHERE id = ?", (project_id,))
-        await conn.commit()
+        # Move the folder aside first. A folder in use is refused with nothing
+        # deleted, and a leftover can't end up in a later project given this id.
+        perm = _permanent_dir(project_id)
+        doomed = perm.with_name(f".deleted-{project_id}-{uuid.uuid4().hex}")
+        has_folder = perm.is_dir()
+        if has_folder:
+            try:
+                perm.rename(doomed)
+            except OSError as exc:
+                logger.exception("[projects] couldn't move the folder of project %s", project_id)
+                raise HTTPException(
+                    status_code=409,
+                    detail="Nothing was deleted: the project's folder is in use or can't be "
+                    "changed. Close any program using its files, then try again.",
+                ) from exc
+        commit: asyncio.Task | None = None
+        try:
+            await conn.execute("DELETE FROM project WHERE id = ?", (project_id,))
+            # Once queued, the commit lands even if this request is cancelled.
+            commit = asyncio.create_task(conn.commit())
+            await drain_on_cancel(commit)
+        except BaseException:
+            saved = commit and not commit.cancelled() and commit.exception() is None
+            if has_folder and saved:
+                shutil.rmtree(doomed, ignore_errors=True)
+            elif has_folder:
+                doomed.rename(perm)
+            raise
 
-    perm = _permanent_dir(project_id)
-    if perm.is_dir():
-        shutil.rmtree(perm, ignore_errors=True)
+    if has_folder:
+        try:
+            shutil.rmtree(doomed)
+        except OSError:
+            logger.exception("[projects] couldn't remove all files of project %s", project_id)
+            return JSONResponse({"leftover_path": str(doomed)})
+    return Response(status_code=204)
 
 
 # ── Images ─────────────────────────────────────────────────────────────────

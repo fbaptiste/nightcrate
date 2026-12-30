@@ -41,7 +41,7 @@ export default function UncatalogedFileTable({
       fetchingMore={false}
       onLoadMore={() => undefined}
       loading={loading}
-      emptyMessage="No files are listed. A scan lists here any FITS or XISF file it couldn't catalog."
+      emptyMessage="No files are listed. A scan lists here any image file it couldn't catalog."
     >
       <Table
         stickyHeader

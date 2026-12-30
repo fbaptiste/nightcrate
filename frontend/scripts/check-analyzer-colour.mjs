@@ -19,9 +19,11 @@ const file = path.join(cache, "analyzerColour.mjs");
 await writeFile(file, output);
 const {
   analyzerImageKey,
+  initialHdu,
   imageInfoFields,
   inspectorLabel,
   metadataGroups,
+  patternForExtension,
   patternOptions,
   pixelPlaceholderData,
   shouldResetPatternChoice,
@@ -37,11 +39,22 @@ const pillSource = await readFile(
   "utf8",
 );
 
-assert.equal(inspectorLabel({ K: 1234.4, units: "adu", site_colour: "R" }), "1,234 ADU, under a red filter");
-assert.equal(inspectorLabel({ K: 0.1234, units: "float", site_colour: "G" }), "0.123, under a green filter");
-assert.equal(inspectorLabel({ K: 1234.4, units: "adu", site_colour: null }), "1,234 ADU");
+assert.equal(inspectorLabel({ x: 0, y: 0, K: 1234.4, units: "adu", site_colour: "R" }), "1,234 ADU, under a red filter");
+assert.equal(inspectorLabel({ x: 0, y: 0, K: 0.1234, units: "float", site_colour: "G" }), "0.123, under a green filter");
+assert.equal(inspectorLabel({ x: 0, y: 0, K: 1234.4, units: "adu", site_colour: null }), "1,234 ADU");
 
-const previousPixel = { K: 1234.4, units: "adu" };
+const empty = { index: 0, has_image: false };
+const image = { index: 2, has_image: true };
+assert.equal(initialHdu([empty, { index: 1, has_image: false }, image]), 2);
+assert.equal(initialHdu([empty]), 0);
+assert.equal(initialHdu([{ index: 0, has_image: true }, image]), 0);
+assert.equal(initialHdu([empty, image, { index: 3, has_image: true }]), 0);
+assert.ok(analyzerSource.includes("initialHdu(extensions)"));
+const previousPixel = { K: 1234.4, units: "adu", x: 10, y: 20 };
+assert.equal(inspectorLabel(previousPixel, { x: 11, y: 20 }), "1,234 ADU (10, 20)");
+assert.equal(inspectorLabel(previousPixel, { x: 10, y: 20 }), "1,234 ADU");
+assert.equal(inspectorLabel(previousPixel, { x: 10, y: 21 }), "1,234 ADU (10, 20)");
+assert.match(analyzerSource, /inspectorLabel\(recordedPixelQuery.data, pixelData\)/);
 const previousPixelKey = ["image-pixel", "/one.fits", 2, 10, 20, "RGGB"];
 assert.equal(
   pixelPlaceholderData(previousPixel, previousPixelKey, "/one.fits", 2, "RGGB"),
@@ -86,6 +99,17 @@ assert.equal(analyzerImageKey("/one.fits", 2), "/one.fits::2");
 assert.equal(shouldResetPatternChoice("/one.fits::2", "/one.fits", 2), false);
 assert.equal(shouldResetPatternChoice("/one.fits::2", "/one.fits", 3), true);
 assert.equal(shouldResetPatternChoice("/one.fits::2", "/two.fits", 2), true);
+const mono = { ...image, colour: { kind: "mono" } };
+const recorded = { ...image, colour: { kind: "mosaic", pattern: "RGGB" } };
+let choice = patternForExtension(mono, "RGGB");
+assert.equal(choice, "RGGB");
+choice = patternForExtension(recorded, choice);
+assert.equal(choice, null, "saving BAYERPAT clears the override on the same HDU");
+assert.equal(patternForExtension(mono, choice), null);
+assert.equal(patternForExtension({ ...image, colour: { kind: "colour" } }, "RGGB"), null);
+assert.equal(patternForExtension(undefined, "RGGB"), null);
+assert.equal(patternForExtension(mono, ""), "");
+assert.ok(analyzerSource.includes("patternForExtension(selectedExtInfo, patternChoice)"));
 
 assert.deepEqual(imageInfoFields({ exposure_time: 0.008, iso: 800, model: "X-T5", focal_length_mm: 200, lens: "XF 200" }, true), [
   ["exposure_time", "Exposure"],

@@ -21,8 +21,16 @@ function fieldName(loc: unknown): string {
 export function errorText(err: unknown, fallback: string): string {
   if (!(err instanceof Error)) return fallback;
   if (!("detail" in err)) return err.message || fallback;
-  const { detail } = err;
-  if (typeof detail === "string") return detail || fallback;
+  return detailText(err.detail, fallback);
+}
+
+export function detailText(detail: unknown, fallback: string): string {
+  if (typeof detail === "string") {
+    if (detail.trimStart().startsWith("<")) {
+      return "The server returned an unexpected response. Check that NightCrate's backend is running.";
+    }
+    return detail || fallback;
+  }
   if (Array.isArray(detail)) {
     const lines = detail
       .filter((item) => typeof item?.msg === "string")
@@ -31,6 +39,10 @@ export function errorText(err: unknown, fallback: string): string {
   }
   if (typeof detail !== "object" || detail === null) return fallback;
   const { code, running, message } = detail as { code?: unknown; running?: unknown; message?: unknown };
+  if ("problem" in detail && typeof detail.problem === "object" && detail.problem &&
+      "error" in detail.problem && typeof detail.problem.error === "string") {
+    return detail.problem.error || fallback;
+  }
   if (code === "work_running") {
     const { labels, verb } = runningWork(Array.isArray(running) ? running : []);
     return (

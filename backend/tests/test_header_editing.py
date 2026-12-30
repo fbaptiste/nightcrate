@@ -1,5 +1,8 @@
 """Tests for FITS header editing — PATCH /api/images/header."""
 
+import errno
+import os
+import stat
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +11,7 @@ from astropy.io import fits
 from httpx import ASGITransport, AsyncClient
 
 from nightcrate.main import app
+from nightcrate.services import fits_io
 
 
 @pytest.fixture
@@ -31,9 +35,222 @@ def editable_fits(tmp_path: Path) -> Path:
     hdu.header["FILTER"] = ("Ha", "Filter used")
     hdu.header["EXPTIME"] = 300.0
     hdu.header["OBSERVER"] = "Fred"
-    path = tmp_path / "editable.fits"
+    hdu.header["GAIN"] = 1
+    hdu.header["TRACKING"] = True
+    hdu.header["IMGID"] = "'00123'"
+    path = tmp_path / "images" / "editable.fits"
+    path.parent.mkdir()
     hdu.writeto(path, overwrite=True)
     return path
+
+
+async def test_failed_batch_preserves_exact_bytes(client: AsyncClient, editable_fits: Path):
+    before = editable_fits.read_bytes()
+    operations = [
+        {"op": "update", "key": "OBJECT", "value": "New target"},
+        {"op": "update", "key": "GAIN", "value": "bad\nvalue"},
+    ]
+    response = await client.patch(
+        "/api/images/header", json={"path": str(editable_fits), "operations": operations}
+    )
+    assert response.status_code == 400
+    assert editable_fits.read_bytes() == before
+    assert list(editable_fits.parent.iterdir()) == [editable_fits]
+
+
+@pytest.mark.parametrize("send_value", [False, True])
+async def test_description_only_keeps_value_and_type(
+    client: AsyncClient, editable_fits: Path, send_value: bool
+):
+    before = fits.getheader(editable_fits)
+    operations = []
+    for key in ("GAIN", "EXPTIME", "TRACKING", "IMGID"):
+        operation = {"op": "update", "key": key, "comment": "New description"}
+        if send_value:
+            operation["value"] = str(before[key]).strip("'\"")
+        operations.append(operation)
+    response = await client.patch(
+        "/api/images/header", json={"path": str(editable_fits), "operations": operations}
+    )
+    assert response.status_code == 200
+    after = fits.getheader(editable_fits)
+    for operation in operations:
+        key = operation["key"]
+        assert type(after[key]) is type(before[key])
+        assert after[key] == before[key]
+        assert after.comments[key] == "New description"
+
+
+async def test_bad_boolean_rejected(client: AsyncClient, editable_fits: Path):
+    before = editable_fits.read_bytes()
+    operations = [{"op": "update", "key": "TRACKING", "value": "maybe"}]
+    response = await client.patch(
+        "/api/images/header", json={"path": str(editable_fits), "operations": operations}
+    )
+    assert response.status_code == 400
+    assert "boolean" in response.json()["detail"].lower()
+    assert editable_fits.read_bytes() == before
+
+
+@pytest.mark.parametrize("stage", ["write", "verify", "replace"])
+async def test_failure_preserves_file_and_cleans_up(
+    client: AsyncClient, editable_fits: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+):
+    before = editable_fits.read_bytes()
+
+    def fail(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "Disk full")
+
+    if stage == "write":
+        monkeypatch.setattr(fits.HDUList, "flush", fail)
+    elif stage == "verify":
+        monkeypatch.setattr(fits_io, "_verify_copy", fail)
+    else:
+        monkeypatch.setattr(os, "replace", fail)
+    operations = [{"op": "update", "key": "OBJECT", "value": "New target"}]
+    response = await client.patch(
+        "/api/images/header", json={"path": str(editable_fits), "operations": operations}
+    )
+    assert response.status_code == 507
+    assert "disk space" in response.json()["detail"]
+    assert editable_fits.read_bytes() == before
+    assert list(editable_fits.parent.iterdir()) == [editable_fits]
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="Requires POSIX permissions")
+async def test_read_only_folder(client: AsyncClient, editable_fits: Path):
+    before = editable_fits.read_bytes()
+    folder = editable_fits.parent
+    mode = stat.S_IMODE(folder.stat().st_mode)
+    folder.chmod(0o555)
+    try:
+        response = await client.patch(
+            "/api/images/header",
+            json={"path": str(editable_fits), "operations": [{"op": "delete", "key": "GAIN"}]},
+        )
+    finally:
+        folder.chmod(mode)
+    assert response.status_code == 403
+    assert "folder write permissions" in response.json()["detail"]
+    assert editable_fits.read_bytes() == before
+    assert list(folder.iterdir()) == [editable_fits]
+
+
+def test_symlink_and_mode_preserved(editable_fits: Path):
+    link = editable_fits.with_name("link.fits")
+    link.symlink_to(editable_fits.name)
+    editable_fits.chmod(0o640)
+    mode = stat.S_IMODE(editable_fits.stat().st_mode)
+    fits_io.update_header(link, 0, [{"op": "delete", "key": "GAIN"}])
+    assert link.is_symlink()
+    assert "GAIN" not in fits.getheader(editable_fits)
+    assert stat.S_IMODE(editable_fits.stat().st_mode) == mode
+    assert set(editable_fits.parent.iterdir()) == {editable_fits, link}
+
+
+@pytest.mark.parametrize("change", ["mtime", "size"])
+def test_concurrent_change_preserved(editable_fits: Path, monkeypatch: pytest.MonkeyPatch, change):
+    before = editable_fits.read_bytes()
+    original = editable_fits.stat()
+    verify = fits_io._verify_copy
+
+    def change_original(*args):
+        cards = verify(*args)
+        if change == "size":
+            editable_fits.write_bytes(before + b"external change")
+            os.utime(editable_fits, ns=(original.st_atime_ns, original.st_mtime_ns))
+        else:
+            os.utime(editable_fits, ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000_000))
+        return cards
+
+    monkeypatch.setattr(fits_io, "_verify_copy", change_original)
+    with pytest.raises(ValueError, match="changed during editing"):
+        fits_io.update_header(editable_fits, 0, [{"op": "delete", "key": "GAIN"}])
+    if change == "size":
+        assert editable_fits.read_bytes() == before + b"external change"
+    else:
+        assert editable_fits.stat().st_mtime_ns != original.st_mtime_ns
+        assert editable_fits.read_bytes() == before
+    assert list(editable_fits.parent.iterdir()) == [editable_fits]
+
+
+def _data_blocks(path: Path) -> list[bytes]:
+    contents = path.read_bytes()
+    with fits.open(path, disable_image_compression=True) as hdul:
+        blocks = []
+        for hdu in hdul:
+            info = hdu.fileinfo()
+            start = info["datLoc"]
+            blocks.append(contents[start : start + info["datSpan"]])
+        return blocks
+
+
+def test_compression_metadata_is_protected(editable_fits: Path):
+    with fits.open(editable_fits, mode="append") as hdul:
+        hdul.append(fits.CompImageHDU(np.ones((10, 10), dtype=np.int16)))
+    before = editable_fits.read_bytes()
+    with pytest.raises(ValueError, match="compression keyword"):
+        fits_io.update_header(editable_fits, 1, [{"op": "delete", "key": "ZIMAGE"}])
+    assert editable_fits.read_bytes() == before
+    assert list(editable_fits.parent.iterdir()) == [editable_fits]
+
+
+@pytest.mark.parametrize("kind", ["image", "compressed", "quantized"])
+def test_growing_header_preserves_all_data_blocks(editable_fits: Path, kind: str):
+    image = np.arange(400, dtype=np.int16).reshape(20, 20)
+    if kind == "quantized":
+        image = np.random.default_rng(4).normal(size=(100, 100)).astype(np.float32)
+    extension = fits.ImageHDU(image) if kind == "image" else fits.CompImageHDU(image)
+    with fits.open(editable_fits, mode="append") as hdul:
+        hdul.append(extension)
+        hdul.append(fits.ImageHDU(image + 1))
+    before = _data_blocks(editable_fits)
+    decoded = fits.getdata(editable_fits, 1)
+    operations = [{"op": "add", "key": f"TEST{i}", "value": str(i)} for i in range(40)]
+    fits_io.update_header(editable_fits, 1, operations)
+    assert _data_blocks(editable_fits) == before
+    with fits.open(editable_fits) as hdul:
+        assert hdul[1].header["TEST39"] == 39
+        np.testing.assert_array_equal(hdul[1].data, decoded)
+        np.testing.assert_array_equal(hdul[2].data, image + 1)
+    assert list(editable_fits.parent.iterdir()) == [editable_fits]
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "keyword",
+        "data",
+        pytest.param(
+            "truncate",
+            marks=pytest.mark.filterwarnings("ignore:File may have been truncated"),
+        ),
+    ],
+)
+def test_verification_rejects_damaged_copy(
+    editable_fits: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+):
+    before = editable_fits.read_bytes()
+    edit = fits_io._edit_copy
+
+    def damage_copy(path, *args):
+        expected = edit(path, *args)
+        content = path.read_bytes()
+        if damage == "keyword":
+            path.write_bytes(content.replace(b"New target", b"Bad target"))
+        elif damage == "data":
+            path.write_bytes(content[:-1] + b"X")
+        else:
+            path.write_bytes(content[:-1])
+        return expected
+
+    monkeypatch.setattr(fits_io, "_edit_copy", damage_copy)
+    with pytest.raises(ValueError, match="FITS"):
+        fits_io.update_header(
+            editable_fits, 0, [{"op": "update", "key": "OBJECT", "value": "New target"}]
+        )
+    assert editable_fits.read_bytes() == before
+    assert list(editable_fits.parent.iterdir()) == [editable_fits]
 
 
 class TestUpdateOperation:

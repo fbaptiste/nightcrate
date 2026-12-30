@@ -14,7 +14,8 @@ import MenuItem from "@mui/material/MenuItem";
 import Select from "@mui/material/Select";
 import Slider from "@mui/material/Slider";
 import Stack from "@mui/material/Stack";
-import TextField from "@mui/material/TextField";
+import { SettingNumber } from "@/components/settings/SettingNumber";
+import { moonDefaults } from "@/lib/settingNumber";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
@@ -47,8 +48,7 @@ export function PlannerScoringSection({ settings }: Props) {
       </AccordionSummary>
       <AccordionDetails>
         <FormHelperText sx={{ mb: 1, ml: 0 }}>
-          Tunes the 0-100 quality score on the Planner. See
-          <code> docs/planner-scoring.md</code> for the full algorithm.
+          Tunes the 0-100 quality score on the Planner.
         </FormHelperText>
 
         <ScoringAccordion title="Combination weights">
@@ -59,7 +59,7 @@ export function PlannerScoringSection({ settings }: Props) {
           </FormHelperText>
           <WeightSlider
             label="Observability"
-            tooltip="How much high-altitude observation time the target gets during astro-dark. Default: 2.0 (the most important factor — no amount of cleverness fixes a target that's barely up). Example: set to 1.0 if you care equally about meridian timing."
+            tooltip="How high the target stands, on average, while it is well placed during astro-dark. The hours themselves are checked by Minimum observable hours. Default: 2.0 (the most important factor — no amount of cleverness fixes a target that's barely up). Example: set to 1.0 if you care equally about meridian timing."
             value={settings.scoring_weight_observability}
             onChange={(v) => update({ scoring_weight_observability: v })}
           />
@@ -135,9 +135,9 @@ export function PlannerScoringSection({ settings }: Props) {
 
         <ScoringAccordion title="Moon — minimum separation (°)">
           <FormHelperText sx={{ mb: 2, ml: 0 }}>
-            Angular distance from the moon below which impact is
-            considered maximal. The per-time proximity factor
-            interpolates from 0 (at the moon) to 1 (beyond this).
+            The closer a target is to the Moon, the more its score
+            drops. From this distance outward, closeness no longer
+            counts; the Moon's brightness still does.
           </FormHelperText>
           {[
             ["Hα", "ha"],
@@ -151,11 +151,7 @@ export function PlannerScoringSection({ settings }: Props) {
             <SeparationSlider
               key={key}
               label={label}
-              tooltip={`Minimum "safe" separation for ${label}. Default: ${
-                (settings as unknown as Record<string, number>)[
-                  `scoring_moon_min_sep_${key}`
-                ]
-              }°. Example: raise if you shoot conservatively; lower if you've verified you can shoot closer to the moon with this filter.`}
+              tooltip={`Minimum "safe" separation for ${label}. Default: ${moonDefaults[key as keyof typeof moonDefaults]}°. Example: raise if you shoot conservatively; lower if you've verified you can shoot closer to the moon with this filter.`}
               value={
                 (settings as unknown as Record<string, number>)[
                   `scoring_moon_min_sep_${key}`
@@ -205,7 +201,7 @@ export function PlannerScoringSection({ settings }: Props) {
             <Slider
               size="small"
               value={settings.scoring_observability_min_altitude_deg}
-              min={5}
+              min={10}
               max={60}
               step={1}
               onChange={(_, v) =>
@@ -221,7 +217,7 @@ export function PlannerScoringSection({ settings }: Props) {
               arrow
             >
               <Typography variant="body1" gutterBottom sx={{ cursor: "help" }}>
-                Frame-fit ideal coverage: {settings.scoring_frame_fit_ideal_coverage_pct.toFixed(0)}%
+                Frame-fit ideal coverage: {settings.scoring_frame_fit_ideal_coverage_pct}%
               </Typography>
             </Tooltip>
             <Slider
@@ -229,7 +225,7 @@ export function PlannerScoringSection({ settings }: Props) {
               value={settings.scoring_frame_fit_ideal_coverage_pct}
               min={1}
               max={500}
-              step={5}
+              step={1}
               onChange={(_, v) =>
                 update({ scoring_frame_fit_ideal_coverage_pct: v as number })
               }
@@ -315,18 +311,10 @@ export function PlannerScoringSection({ settings }: Props) {
                 </Select>
               </FormControl>
               {settings.scoring_gate_max_coverage_pct != null && (
-                <TextField
-                  type="number"
-                  size="small"
+                <SettingNumber
+                  min={50} max={500} step={5} width={100}
                   value={settings.scoring_gate_max_coverage_pct}
-                  onChange={(e) => {
-                    const n = parseFloat(e.target.value);
-                    if (!isNaN(n) && n >= 50 && n <= 500) {
-                      update({ scoring_gate_max_coverage_pct: n });
-                    }
-                  }}
-                  inputProps={{ min: 50, max: 500, step: 5 }}
-                  sx={{ width: 100 }}
+                  onSave={(v) => update({ scoring_gate_max_coverage_pct: v })}
                 />
               )}
             </Stack>
@@ -509,16 +497,10 @@ function ThresholdField({
           {label} {value}
         </Typography>
       </Tooltip>
-      <TextField
-        type="number"
-        size="small"
+      <SettingNumber
+        min={0} max={100} integer width={100}
         value={value}
-        onChange={(e) => {
-          const n = parseInt(e.target.value, 10);
-          if (!isNaN(n) && n >= 0 && n <= 100) onChange(n);
-        }}
-        inputProps={{ min: 0, max: 100, step: 1 }}
-        sx={{ width: 100 }}
+        onSave={(v) => onChange(v!)}
       />
     </Box>
   );

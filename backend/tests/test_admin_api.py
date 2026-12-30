@@ -480,7 +480,10 @@ async def test_remove_folder_refused_when_active_workspace_inside(client, tmp_pa
         await client.post("/api/admin/database/setup", json={"path": str(inner), "name": "Inner"})
     ).status_code == 200
     assert (
-        await client.post("/api/admin/database/create", json={"path": str(outer), "name": "Outer"})
+        await client.post(
+            "/api/admin/database/create",
+            json={"path": str(outer), "name": "Outer", "confirmed": True},
+        )
     ).status_code == 200
 
     resp = await client.request(
@@ -767,7 +770,7 @@ async def test_remote_version_no_installation(client, tmp_path, monkeypatch):
     assert resp.status_code == 200
     data = resp.json()
     assert data["installed_version"] is None
-    assert data["has_update"] is True
+    assert data["has_update"] is False
 
 
 @pytest.mark.anyio
@@ -899,6 +902,27 @@ async def test_fetch_routes_do_not_force(client, tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_reload_skips_removed_catalog_without_warning(client, monkeypatch):
+    from nightcrate.catalog_loader.loader import LoadSummary, SourceResult
+
+    monkeypatch.setattr(admin, "load_config", lambda: SimpleNamespace(db_configured=True))
+    monkeypatch.setattr(
+        admin,
+        "_run_loader",
+        lambda force: LoadSummary(results=[SourceResult("sharpless", "skipped")]),
+    )
+    assert (await client.post("/api/admin/catalogs/reload")).status_code == 200
+    assert catalog_progress.snapshot()["outcome"] == "success"
+
+
+@pytest.mark.anyio
+async def test_undownloaded_50mgc_has_no_update(client):
+    data = (await client.get("/api/admin/catalogs/50mgc/remote-version")).json()
+    assert data["installed_fetched_at"] is None
+    assert data["has_update"] is False
+
+
+@pytest.mark.anyio
 async def test_reload_route_still_forces(client, tmp_path, monkeypatch):
     from nightcrate.catalog_loader.loader import LoadSummary
 
@@ -955,13 +979,13 @@ async def test_admin_reload_clears_planner_cache(client, tmp_path, monkeypatch):
 @pytest.mark.anyio
 async def test_wikidata_remote_version_reports_not_loaded(client):
     """Before any fetch, ``remote-version`` reports no installed version
-    and ``has_update`` is True so the UI shows "Fetch latest"."""
+    and no update until a version has been fetched."""
     resp = await client.get("/api/admin/catalogs/wikidata/remote-version")
     assert resp.status_code == 200
     data = resp.json()
     assert data["source_id"] == "wikidata_external_refs"
     assert data["can_check_remote"] is False
-    assert data["has_update"] is True
+    assert data["has_update"] is False
     assert data["installed_fetched_at"] is None
     # v3 (v0.21.1): SIMBAD in SPARQL, NED synthesised from primary_designation.
     assert data["current_query_version"] == "v3"
@@ -1023,3 +1047,53 @@ async def test_wikidata_fetch_sends_app_version(client, tmp_path, monkeypatch):
     response = await client.post("/api/admin/catalogs/wikidata/fetch")
     assert response.status_code == 200
     assert received == admin.runtime.app_version()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["setup", "create"])
+async def test_workspace_in_a_filled_folder_asks_first(client, tmp_path, action):
+    """Deleting the workspace later deletes this whole folder."""
+    if action == "create":
+        first = {"path": str(tmp_path / "first"), "name": "First"}
+        assert (await client.post("/api/admin/database/setup", json=first)).status_code == 200
+    folder = tmp_path / "Pictures"
+    folder.mkdir()
+    (folder / "m42.tif").write_bytes(b"keep me")
+    url = f"/api/admin/database/{action}"
+    body = {"path": str(folder), "name": "Shared", "confirmed": False}
+
+    refused = await client.post(url, json=body)
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == {"code": "folder_not_empty"}
+    assert [f.name for f in folder.iterdir()] == ["m42.tif"]
+    known = (await client.get("/api/admin/status")).json()["known_databases"]
+    assert str(folder) not in [db["path"] for db in known]
+
+    assert (await client.post(url, json=body | {"confirmed": True})).status_code == 200
+    assert (folder / "nightcrate.db").is_file()
+    assert (folder / "m42.tif").read_bytes() == b"keep me"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("content", [None, ".DS_Store", "Thumbs.db"])
+async def test_workspace_in_an_empty_folder_does_not_ask(client, tmp_path, content):
+    folder = tmp_path / "Empty"
+    if content:
+        folder.mkdir()
+        (folder / content).write_bytes(b"")
+    body = {"path": str(folder), "name": "New", "confirmed": False}
+    assert (await client.post("/api/admin/database/setup", json=body)).status_code == 200
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("endpoint", ["setup", "create"])
+async def test_a_folder_named_like_a_system_file_still_asks(client, tmp_path, endpoint):
+    folder = tmp_path / "Pictures"
+    (folder / "Thumbs.db").mkdir(parents=True)
+    (folder / "Thumbs.db" / "M42.fit").write_bytes(b"image")
+    # No "confirmed" at all must also count as not yet agreed.
+    body = {"path": str(folder), "name": "Pictures"}
+    refused = await client.post(f"/api/admin/database/{endpoint}", json=body)
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == {"code": "folder_not_empty"}
+    assert not (folder / "nightcrate.db").exists()

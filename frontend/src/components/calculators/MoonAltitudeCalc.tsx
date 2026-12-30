@@ -107,7 +107,8 @@ export default function MoonAltitudeCalc() {
           <strong>New-moon</strong> markers (filled teal, with guide lines) mark
           the darkest nights for deep-sky imaging; <strong>full-moon</strong>{" "}
           markers (orange rings) the brightest. Hover snaps to the nearest phase.
-          Phase dates are day-precise.
+          Phase dates are estimated from one
+          reading per night, so they can differ from an almanac by a day.
         </p>
       </CalculatorAboutSection>
     </Stack>

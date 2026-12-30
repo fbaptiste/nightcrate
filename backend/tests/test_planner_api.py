@@ -1445,6 +1445,24 @@ async def seed_dsos_in_region(seed_db):
     return m51_id
 
 
+@pytest.mark.parametrize("center", [359.9, 0.1])
+async def test_dsos_in_region_wraps_ra(client: TestClient, seed_db, center):
+    async with get_db() as conn:
+        await conn.execute(
+            "UPDATE dso SET ra_deg = 359.9, dec_deg = 0 WHERE primary_designation = 'M 42'"
+        )
+        await conn.execute(
+            "UPDATE dso SET ra_deg = 0.1, dec_deg = 0 WHERE primary_designation = 'FAINT-1'"
+        )
+        await conn.commit()
+    response = client.get(
+        "/api/planner/dsos/in-region",
+        params={"ra_center_deg": center, "dec_center_deg": 0, "extent_deg": 0.5},
+    )
+    assert response.status_code == 200
+    assert {item["primary_designation"] for item in response.json()["items"]} == {"M 42", "FAINT-1"}
+
+
 async def test_dsos_in_region_returns_expected_objects(client: TestClient, seed_dsos_in_region):
     response = client.get(
         "/api/planner/dsos/in-region",

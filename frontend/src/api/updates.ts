@@ -21,6 +21,7 @@ export interface UpdatesStatus {
   check_automatically: boolean | null;
   install_kind: "installed" | "source";
   current_version: string;
+  available_app_version: string | null;
   last_attempt_at: string | null;
   last_success_at: string | null;
   last_error: string | null;

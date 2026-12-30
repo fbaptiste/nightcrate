@@ -164,6 +164,25 @@ async def test_seen_version_and_invalid_notice_action(client, monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("action", ["later", "skip"])
+async def test_available_version_survives_notice_dismissal(client, monkeypatch, action):
+    monkeypatch.setattr(runtime, "app_version", lambda: "0.56.0")
+    latest = LatestApp(
+        version="0.57.0",
+        release_version="0.57.0",
+        release_url="https://example.test",
+        platforms=[],
+    )
+    save_updates_state(UpdatesState(latest_app=latest))
+    response = await client.post("/api/updates/notices/app", json={"action": action})
+    for status in (response.json(), (await client.get("/api/updates")).json()):
+        assert status["notices"] == []
+        assert status["available_app_version"] == "0.57.0"
+    monkeypatch.setattr(runtime, "app_version", lambda: "0.57.0")
+    assert (await client.get("/api/updates")).json()["available_app_version"] is None
+
+
+@pytest.mark.anyio
 async def test_every_allowed_notice_action_and_clear_skip(client):
     latest = LatestApp(
         version="0.55.0",

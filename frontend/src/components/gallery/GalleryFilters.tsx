@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import Autocomplete from "@mui/material/Autocomplete";
 import Box from "@mui/material/Box";
@@ -59,11 +59,10 @@ export default function GalleryFilters({
       ),
     enabled: debouncedSuggestionText.length >= 2,
   });
-  const setOpen = (open: boolean) => {
-    const next = open && values.search.trim().length >= 2;
-    setSuggestionsOpen(next);
-    onSuggestionsOpenChange(next);
-  };
+  const showSuggestions = suggestionsOpen && values.search.trim().length >= 2;
+  useEffect(() => {
+    onSuggestionsOpenChange(showSuggestions);
+  }, [onSuggestionsOpenChange, showSuggestions]);
   const wrapperSx = { flex: "0 1 180px", minWidth: 160 };
   const statusOptions = (facets?.statuses ?? []).map((option) => ({
     code: option.code,
@@ -97,9 +96,9 @@ export default function GalleryFilters({
       >
         <Autocomplete<GallerySuggestion, false, false, true>
           freeSolo
-          open={suggestionsOpen && values.search.trim().length >= 2}
-          onOpen={() => setOpen(true)}
-          onClose={() => setOpen(false)}
+          open={showSuggestions}
+          onOpen={() => setSuggestionsOpen(true)}
+          onClose={() => setSuggestionsOpen(false)}
           value={null}
           inputValue={values.search}
           options={suggestionQuery.data ?? []}
@@ -116,20 +115,20 @@ export default function GalleryFilters({
             // is ignored so it can't overwrite the chosen designation.
             if (reason === "clear") {
               onChange({ search: "" });
-              setOpen(false);
+              setSuggestionsOpen(false);
               return;
             }
             if (reason !== "input") {
-              setOpen(false);
+              setSuggestionsOpen(false);
               return;
             }
             onChange({ search: value });
-            setOpen(value.trim().length >= 2);
+            setSuggestionsOpen(value.trim().length >= 2);
           }}
           onChange={(_event, value) => {
             if (typeof value === "string") onChange({ search: value });
             else if (value) onChange({ search: value.designation });
-            setOpen(false);
+            setSuggestionsOpen(false);
           }}
           renderOption={(props, option) => {
             const typed = values.search.trim();
@@ -305,7 +304,7 @@ export default function GalleryFilters({
         />
         <Button
           onClick={() => {
-            setOpen(false);
+            setSuggestionsOpen(false);
             onClear();
           }}
           disabled={!hasFilters}

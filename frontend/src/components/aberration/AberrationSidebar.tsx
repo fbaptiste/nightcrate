@@ -75,7 +75,7 @@ export function AberrationSidebar({ analysis }: Props) {
           <Box component="ul" sx={{ m: 0, pl: 2, fontSize: "0.6rem", color: "text.secondary", lineHeight: 1.8 }}>
             <li>Toggle star markers with the circle button</li>
             <li>Hover a star ellipse for detailed metrics</li>
-            <li>Click backdrop or X to close</li>
+            <li>Click X or the same tile again to close</li>
           </Box>
         </Box>
       </SidebarSection>

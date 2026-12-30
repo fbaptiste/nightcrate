@@ -148,7 +148,7 @@ async function fetchFavoriteIds(): Promise<FavoriteIdsResponse> {
   return apiFetch<FavoriteIdsResponse>(`${PREFIX}/favorites`);
 }
 
-async function fetchFavoritesFull(): Promise<FavoritesFullResponse> {
+export async function fetchFavoritesFull(): Promise<FavoritesFullResponse> {
   return apiFetch<FavoritesFullResponse>(`${PREFIX}/favorites/full`);
 }
 
@@ -160,8 +160,12 @@ async function addFavorite(dsoId: number): Promise<FavoriteIdsResponse> {
   });
 }
 
-async function removeFavorite(dsoId: number): Promise<void> {
-  await apiFetch<void>(`${PREFIX}/favorites/${dsoId}`, { method: "DELETE" });
+async function removeFavorite(
+  { dsoId, assignments }: { dsoId: number; assignments: number },
+): Promise<void> {
+  await apiFetch<void>(`${PREFIX}/favorites/${dsoId}?expected_plan_count=${assignments}`, {
+    method: "DELETE",
+  });
 }
 
 export interface ReorderItem {
@@ -365,7 +369,7 @@ export function useRemoveFavorite() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: removeFavorite,
-    onMutate: async (dsoId) => {
+    onMutate: async ({ dsoId }) => {
       await qc.cancelQueries({ queryKey: wishlistKeys.favoriteIds });
       const prev = qc.getQueryData<FavoriteIdsResponse>(wishlistKeys.favoriteIds);
       if (prev) {
@@ -392,6 +396,7 @@ export function useReorderFavorites() {
   return useMutation({
     mutationFn: reorderFavorites,
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: wishlistKeys.favoritesFull });
       qc.invalidateQueries({ queryKey: ["wishlist", "calendar"] });
     },
   });

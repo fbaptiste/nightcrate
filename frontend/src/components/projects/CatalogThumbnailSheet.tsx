@@ -2,6 +2,7 @@ import { memo, useMemo } from "react";
 import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
 import { catalogThumbnailUrl, type CatalogFrame } from "@/api/projectCatalog";
+import { frameQualityLabel } from "@/lib/frameQuality";
 import { formatNight } from "@/lib/localDate";
 import { CatalogInfiniteScroller } from "./CatalogCardList";
 
@@ -123,7 +124,7 @@ const ThumbnailCard = memo(function ThumbnailCard({
       : `${row.hfr.toFixed(1)} px`;
   const detail = [
     row.filter_name,
-    row.star_count == null ? "not analyzed" : `${row.star_count.toLocaleString()} stars`,
+    frameQualityLabel(row),
   ]
     .filter(Boolean)
     .join(", ");
@@ -151,7 +152,7 @@ const ThumbnailCard = memo(function ThumbnailCard({
       <Box sx={{ height: 96, position: "relative", bgcolor: "common.black" }}>
         <Box
           component="img"
-          src={catalogThumbnailUrl(projectId, row.id)}
+          src={catalogThumbnailUrl(projectId, row.id, row.thumbnail_version)}
           alt=""
           loading="lazy"
           sx={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}

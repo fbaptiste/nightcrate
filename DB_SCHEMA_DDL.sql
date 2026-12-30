@@ -10,6 +10,10 @@
 -- Infrastructure tables (settings, recent_file, aberration_analysis,
 -- aberration_star, weather_cache) live in their own migrations; only the
 -- weather_cache and location tables from those groups are mirrored here.
+-- Migration 0077 adds nullable INTEGER source_size (bytes) and source_mtime_ns
+-- (nanoseconds) to aberration_analysis. NULL indicates an older cache entry.
+-- Migration 0078 adds nullable TEXT project_identity to aberration_analysis.
+-- For PixInsight projects it records the manifest, index and backing file as JSON.
 
 -- ============================================================
 -- SEED LOADER META

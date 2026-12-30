@@ -58,6 +58,13 @@ class TestParseEndpoint:
         assert resp.status_code == 400
         assert "Not a file" in resp.json()["detail"]
 
+    async def test_parse_422_on_log_without_sections(self, client, tmp_path):
+        path = tmp_path / "empty.txt"
+        path.write_text(SAMPLE.read_text().splitlines()[0] + "\n")
+        response = await client.post("/api/phd2/parse", json={"path": str(path)})
+        assert response.status_code == 422
+        assert "no guiding or calibration sections" in response.json()["detail"]
+
     async def test_parse_422_on_debug_log(self, client: AsyncClient):
         resp = await client.post("/api/phd2/parse", json={"path": str(DEBUG_LOG)})
         assert resp.status_code == 422

@@ -15,6 +15,7 @@ import { convertRaDecAltAz, type RaDecAltAzResponse } from "@/api/calculators";
 import CalculatorAboutSection from "@/components/rigs/CalculatorAboutSection";
 import { useCalculatorLocation } from "@/components/calculators/CalculatorLocationBar";
 import { useDebounce } from "@/lib/useDebounce";
+import { observationTimestamp } from "@/lib/observationTime";
 import { RIG_BLUE, RIG_ORANGE } from "@/lib/rigColors";
 
 type Direction = "forward" | "reverse";
@@ -81,11 +82,13 @@ export default function RaDecAltAzCalc() {
       return;
     }
 
+    const timestampIso = observationTimestamp(useNow, debouncedManual);
+    if (timestampIso === undefined) {
+      setResult(null);
+      setError("Enter a valid observation time.");
+      return;
+    }
     let cancelled = false;
-    const timestampIso = useNow
-      ? null
-      : // Convert the local-datetime input to an ISO string (includes tz offset)
-        new Date(debouncedManual).toISOString();
 
     const body =
       direction === "forward"

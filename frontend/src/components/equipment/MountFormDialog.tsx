@@ -30,6 +30,7 @@ interface MountFormDialogProps {
   item: Mount | null;
   onClose: () => void;
   onSaved: () => void;
+  defaultMine?: boolean;
 }
 
 interface FormState {
@@ -87,6 +88,7 @@ export default function MountFormDialog({
   item,
   onClose,
   onSaved,
+  defaultMine = false,
 }: MountFormDialogProps) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -100,10 +102,10 @@ export default function MountFormDialog({
   useEffect(() => {
     if (open) {
       setForm(item ? mountToForm(item) : emptyForm());
-      setIsMine(item?.is_mine ?? false);
+      setIsMine(item?.is_mine ?? defaultMine);
       setErrors({});
     }
-  }, [open, item]);
+  }, [open, item, defaultMine]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));

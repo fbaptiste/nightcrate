@@ -33,6 +33,7 @@ import CloseIcon from "@mui/icons-material/Close";
 import { useTheme } from "@mui/material/styles";
 import { fetchLocations, type Location } from "@/api/locations";
 import { fetchHorizons, type Horizon } from "@/api/horizons";
+import { assignmentHorizon } from "@/lib/assignmentHorizon";
 import { fetchRigs, type Rig } from "@/api/rigs";
 import {
   fetchAnnualHours,
@@ -40,6 +41,7 @@ import {
   type AnnualHoursPoint,
 } from "@/api/planner";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { errorText } from "@/lib/errorText";
 import {
   useCreatePlan,
   useUpdatePlan,
@@ -65,7 +67,7 @@ const HANDLE_SIZE = 32;
 export default function PlanAssignmentEditor({ open, dsoId, dsoName, existingPlan, onClose }: Props) {
   const settings = useSettingsStore((s) => s.settings);
   const [locationId, setLocationId] = useState<number | "">("");
-  const [horizonId, setHorizonId] = useState<number | "">("");
+  const [chosenHorizon, setHorizonId] = useState<number | "">("");
   const [rigId, setRigId] = useState<number | "">("");
   const [dateRanges, setDateRanges] = useState<DateRangeIn[]>([]);
   const [notes, setNotes] = useState("");
@@ -74,7 +76,7 @@ export default function PlanAssignmentEditor({ open, dsoId, dsoName, existingPla
   const [moonSepDeg, setMoonSepDeg] = useState<number>(moonSepDefault);
   const [moonFilterEnabled, setMoonFilterEnabled] = useState(false);
   const [maxIllumination, setMaxIllumination] = useState<number>(50);
-  const [minSeparation, setMinSeparation] = useState<number>(60);
+  const [minSeparation, setMinSeparation] = useState<number>(moonSepDefault);
   const [moonCombine, setMoonCombine] = useState<"and" | "or">("and");
   const [thresholdHours, setThresholdHours] = useState(2.0);
 
@@ -97,6 +99,7 @@ export default function PlanAssignmentEditor({ open, dsoId, dsoName, existingPla
     staleTime: 5 * 60_000,
   });
 
+  const horizonId = assignmentHorizon(chosenHorizon, horizonsQuery.data ?? []);
   const annualHoursQuery = useQuery({
     queryKey: [
       "annual-hours", dsoId, locationId, horizonId,
@@ -149,7 +152,7 @@ export default function PlanAssignmentEditor({ open, dsoId, dsoName, existingPla
       setMoonSepDeg(moonSepDefault);
       setMoonFilterEnabled(false);
       setMaxIllumination(50);
-      setMinSeparation(60);
+      setMinSeparation(moonSepDefault);
       setMoonCombine("and");
       setThresholdHours(2.0);
       setDateRanges([]);
@@ -158,17 +161,16 @@ export default function PlanAssignmentEditor({ open, dsoId, dsoName, existingPla
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, existingPlan, moonSepDefault]);
 
+  // The dialog can open before these lists arrive. Fill only what is still
+  // empty, so a choice the user has already made stays.
   useEffect(() => {
-    if (locationId === "") {
-      setHorizonId("");
-      return;
-    }
-    const horizons = horizonsQuery.data;
-    if (!horizons || horizons.length === 0) return;
-    if (horizonId !== "" && horizons.some((h: Horizon) => h.id === horizonId)) return;
-    const defaultHz = horizons.find((h: Horizon) => h.is_default);
-    setHorizonId(defaultHz ? defaultHz.id : horizons[0].id);
-  }, [locationId, horizonsQuery.data, horizonId]);
+    if (!open || existingPlan) return;
+    const site = locationsQuery.data?.find((l) => l.is_default);
+    if (site) setLocationId((id) => (id === "" ? site.id : id));
+    const rig = rigsQuery.data?.find((r) => r.is_default);
+    if (rig) setRigId((id) => (id === "" ? rig.id : id));
+  }, [open, existingPlan, locationsQuery.data, rigsQuery.data]);
+
 
   const locations: Location[] = locationsQuery.data ?? [];
   const horizons: Horizon[] = horizonsQuery.data ?? [];
@@ -244,7 +246,10 @@ export default function PlanAssignmentEditor({ open, dsoId, dsoName, existingPla
             clear_notes: !notes && !!existingPlan.notes,
           },
         },
-        { onSuccess: onClose },
+        {
+          onSuccess: onClose,
+          onError: (err) => setSaveError(errorText(err, "Failed to update assignment.")),
+        },
       );
     } else {
       const params: CreatePlanParams = {
@@ -286,7 +291,10 @@ export default function PlanAssignmentEditor({ open, dsoId, dsoName, existingPla
               <Select
                 value={locationId}
                 label="Location"
-                onChange={(e) => setLocationId(e.target.value as number)}
+                onChange={(e) => {
+                  setLocationId(e.target.value as number);
+                  setHorizonId("");
+                }}
               >
                 {locations.map((loc) => (
                   <MenuItem key={loc.id} value={loc.id}>
@@ -455,7 +463,7 @@ export default function PlanAssignmentEditor({ open, dsoId, dsoName, existingPla
       </DialogContent>
       <DialogActions>
         {saveError && (
-          <Typography variant="caption" color="error" sx={{ flex: 1, ml: 2 }}>
+          <Typography role="alert" variant="caption" color="error" sx={{ flex: 1, ml: 2 }}>
             {saveError}
           </Typography>
         )}
@@ -642,9 +650,8 @@ function InteractiveAnnualChart({
     }
 
     const { hours, idx } = hoursAtX(snapX);
-    const dateAtPos = isSnapped
-      ? xScale.invert(snapX)
-      : new Date(activePts[idx].date);
+    // Snapping moves the marker, but the readout describes one sampled night.
+    const dateAtPos = new Date(activePts[idx].date);
 
     setHover({
       xPx: snapX,

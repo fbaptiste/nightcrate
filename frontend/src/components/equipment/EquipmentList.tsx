@@ -43,6 +43,7 @@ interface EquipmentListProps<T extends { id: number }> {
   FormDialog: React.ComponentType<{
     open: boolean;
     item: T | null;
+    defaultMine: boolean;
     onClose: () => void;
     onSaved: () => void;
   }>;
@@ -454,6 +455,7 @@ export default function EquipmentList<T extends { id: number; active?: boolean; 
       <FormDialog
         open={formOpen}
         item={editItem}
+        defaultMine={mineOnly}
         onClose={handleFormClose}
         onSaved={handleSaved}
       />

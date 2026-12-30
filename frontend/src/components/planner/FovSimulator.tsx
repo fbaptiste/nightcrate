@@ -706,6 +706,7 @@ export default function FovSimulator({
       e.preventDefault();
       recenterView();
     } else if (e.key === "Escape") {
+      e.stopPropagation();
       (e.currentTarget as HTMLElement).blur();
     }
   }

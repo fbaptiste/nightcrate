@@ -114,6 +114,7 @@ class CatalogFrame(BaseModel):
     """One row in the catalog card list (a sub_frame or processed_image)."""
 
     id: int
+    thumbnail_version: str | None = None
     kind: str  # "sub_frame" | "processed_image"
     frame_type: str | None = None
     path: str | None = None
@@ -285,6 +286,7 @@ class CatalogOther(BaseModel):
     unknown-type sub)."""
 
     id: int
+    thumbnail_version: str | None = None
     kind: str  # "file" | "sub_frame"
     type_label: str  # "PixInsight Project" | "Log" | "Other" | "Unknown frame"
     path: str | None = None

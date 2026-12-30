@@ -3,9 +3,7 @@
  *
  * X = dx, Y = dy, one point per non-null stats sample. 1σ and 2σ
  * dispersion ellipses are drawn around the centroid; the ellipse
- * rotation uses ``θ = atan2(cov_xy, var_x)`` (close to but not
- * exactly the textbook PCA rotation — close enough for the typical
- * guide-log scatter shape, simpler to compute).
+ * rotation follows the principal axes of the covariance matrix.
  *
  * Centroid marker (mean dx, mean dy) — a visible offset from the
  * origin indicates calibration drift.
@@ -22,6 +20,7 @@ import Typography from "@mui/material/Typography";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import { useTheme } from "@mui/material/styles";
 import type { GuidingSample } from "@/api/phd2";
+import { principalAngle } from "@/lib/phd2GuidingMetrics";
 import { RIG_BLUE } from "@/lib/rigColors";
 
 const ELLIPSE_COLOR = "#4db6ac";
@@ -103,7 +102,7 @@ export default function ScatterPlot({
     vxx /= pts.length;
     vyy /= pts.length;
     vxy /= pts.length;
-    const theta = Math.atan2(vxy, vxx);
+    const theta = principalAngle(vxx, vyy, vxy);
     const cost = Math.cos(theta);
     const sint = Math.sin(theta);
     let rotVx = 0;
@@ -466,8 +465,8 @@ export default function ScatterPlot({
               color="text.secondary"
               sx={{ display: "block", mt: 1 }}
             >
-              An off-origin centroid suggests calibration drift. A 2σ
-              ellipse encloses roughly 95 % of the points.
+              An off-origin centroid suggests calibration drift. For a 2D Gaussian
+              distribution, a 2σ ellipse encloses about 86.5% of the points.
             </Typography>
           </Box>
         </Stack>

@@ -238,7 +238,8 @@ def parse_image_file(path_str: str) -> dict:
     path = Path(path_str)
     try:
         ftype = file_type(path)
-        meta, raw_header, file_metadata = _read_image_metadata(path, ftype)
+        warnings: list[str] = []
+        meta, raw_header, file_metadata = _read_image_metadata(path, ftype, warnings)
         content_hash = file_sha256(path)
         if ftype == "xisf":
             from nightcrate.services import xisf_io
@@ -255,6 +256,7 @@ def parse_image_file(path_str: str) -> dict:
             "meta": meta,
             "raw_header": raw_header,
             "file_metadata": file_metadata,
+            "warnings": warnings,
             "error": None,
         }
     except Exception as exc:  # noqa: BLE001 - any parse failure is a recorded error, not fatal
@@ -281,6 +283,20 @@ def parse_image_file(path_str: str) -> dict:
         return {"path": path_str, "error": message, "reason": reason}
 
 
+def path_content_hash(path_str: str) -> str:
+    """Hash a loose file or an ``archive::entry`` exactly as a scan does."""
+    import hashlib
+
+    from nightcrate.catalog_loader.hash import file_sha256
+    from nightcrate.services.archive_io import extract_entry
+
+    if "::" not in path_str:
+        return file_sha256(Path(path_str))
+
+    archive, entry = path_str.rsplit("::", 1)
+    return hashlib.sha256(extract_entry(Path(archive), entry).getvalue()).hexdigest()
+
+
 def _parse_archive_entry(path_str: str) -> dict:
     """Worker branch for ``archive::entry`` paths — same contract as the plain one.
 
@@ -298,7 +314,8 @@ def _parse_archive_entry(path_str: str) -> dict:
     try:
         raw = extract_entry(archive, entry).getvalue()
         ftype = file_type(Path(entry))
-        meta, raw_header, file_metadata = _read_image_metadata(io.BytesIO(raw), ftype)
+        warnings: list[str] = []
+        meta, raw_header, file_metadata = _read_image_metadata(io.BytesIO(raw), ftype, warnings)
         if ftype == "xisf":
             from nightcrate.services import xisf_io
 
@@ -313,6 +330,7 @@ def _parse_archive_entry(path_str: str) -> dict:
             "meta": meta,
             "raw_header": raw_header,
             "file_metadata": file_metadata,
+            "warnings": warnings,
             "error": None,
         }
     except Exception as exc:  # noqa: BLE001 - a bad entry is a recorded error, not fatal
@@ -339,7 +357,9 @@ def _parse_archive_entry(path_str: str) -> dict:
         return {"path": path_str, "error": message, "reason": reason}
 
 
-def _read_image_metadata(source, ftype: str) -> tuple[dict, dict, dict | None]:
+def _read_image_metadata(
+    source, ftype: str, warnings: list[str] | None = None
+) -> tuple[dict, dict, dict | None]:
     """Read one supported image's scan metadata without applying image processing."""
     from nightcrate.services.fits_header_map import extract_metadata
 
@@ -402,9 +422,11 @@ def _read_image_metadata(source, ftype: str) -> tuple[dict, dict, dict | None]:
         raw_header["XISF:BOUNDS"] = storage["bounds"]
         return extract_metadata(raw_header), raw_header, None
 
-    from nightcrate.services.fits_io import read_header
+    from nightcrate.services.fits_io import read_scan_header
 
-    cards = read_header(source)
+    cards, incomplete = read_scan_header(source)
+    if incomplete and warnings is not None:
+        warnings.append("FITS file is incomplete. Check the copy and re-scan.")
     raw_header = {card["key"]: card["value"] for card in cards if card.get("key")}
     return extract_metadata(raw_header), raw_header, None
 

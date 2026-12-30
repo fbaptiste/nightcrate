@@ -12,6 +12,9 @@ Shared architecture, checks, and privacy rules live in [CLAUDE.md](../CLAUDE.md)
 - AutoSTF uses **avgDev, not MAD**: shadow clip `median − 1.25 × avgDev`, target
   median 0.25, self-inverse MTF for midtones. Stretch runs server-side:
   `stretch=auto` computes stats/linearity/STF together; slider edits use `stf`.
+  Automatic colour STF uses separate channel parameters. Show Unlinked for
+  that render and None for linear passthrough. Midtone is a balance in the
+  rescaled range and can be below Shadow. Moving one slider changes only it.
 - The analyzer starts star detection (`/api/images/quality`) only after the
   displayed image has loaded. On a 95 MP master, detection takes about 6 s.
   Started alongside the full-size render, it slowed the picture from about
@@ -21,16 +24,40 @@ Shared architecture, checks, and privacy rules live in [CLAUDE.md](../CLAUDE.md)
 - GPU stretch/statistics are safe only on their serialized path. Thumbnail
   renderers use numpy, decimate before stretching, and never call the GPU-backed
   stretch helpers from `asyncio.to_thread`. Concurrent mlx calls can segfault.
-- Use per-key locks for image/stat caches. Archive identity includes archive
+  The Image Analyzer's own requests run on several threads too: `compute.GPU_LOCK`
+  is held for each whole GPU computation, and `native_array` converts FITS byte
+  order, which mlx refuses.
+- Use per-key locks for image/stat caches. Statistics reuse the key captured
+  before loading pixels so a concurrent header save cannot relabel old data.
+  Archive identity includes archive
   path, mtime, and entry; histogram sampling is about 2M pixels; PNG compression
   level 1 favors local rendering speed.
 - Only ordinary FITS files support header editing. Protect `SIMPLE`, `BITPIX`,
   `NAXIS*`, `EXTEND`, `BZERO`, `BSCALE`, `COMMENT`, `HISTORY`, and `END`.
+- **Save a FITS header atomically.** Astropy flushes on close even when an edit
+  fails. Resolve the target behind a symlink and edit a copy in a hidden
+  temporary directory beside it. This keeps Astropy's resize files out of
+  scans and the file browser and lets cleanup remove them together. Flush and
+  reopen the copy, check the edited cards and compare every HDU's raw data
+  blocks, including compressed tiles. Edit the underlying binary table header
+  for a compressed image to avoid recompressing quantized pixels. Preserve the
+  file mode and replace the target only if its identity, size and modification
+  time still match.
+- **Description-only edits preserve the FITS value and type.** Omit the value
+  or send the unchanged display text. For Boolean updates accept `True`, `T`,
+  `1`, `Yes`, `False`, `F`, `0` and `No` without regard to case. Reject other
+  spellings so a typo cannot silently set the value to false.
 - **Unsaved header edits belong to one file and HDU** (v0.54.1).
   `FitsHeaderTable` is keyed by `path:hdu`, so switching to another file or
   HDU, even one whose header is cached, starts clean and discards pending
   edits. Before, file A's pending edits showed on file B, and Save wrote
   them into B.
+- Saving a FITS header refreshes extension colour information and the edited
+  HDU’s image, statistics, pixel readings, header WCS and annotations.
+  Clear and invalidate the edited HDU's aberration results and sample grid
+  so old measurements disappear even if the refresh fails.
+  An independent plate solve retains its own solution. The next catalog scan
+  sees the changed file hash and applies the replacement rules below.
 - The header map's canonical values can arrive as text. The sensor
   temperature `"-5.30000019073486"` is parsed and shown to one decimal, as
   `−5.3 °C`; parse numbers before formatting.
@@ -116,7 +143,12 @@ Shared architecture, checks, and privacy rules live in [CLAUDE.md](../CLAUDE.md)
   code. `api/images.py:_load_image_data` and `api/aberration.py:_load_mono_data`
   still dispatch pre-resolved sources separately; a new format affects all three.
 - Aberration detection uses `sep` and `sep.flux_radius` for HFR. Cache by
-  `(file_path, hdu, settings_json)` with configurable TTL; debounce edits 500 ms.
+  `(file_path, hdu, settings_json)` and require matching size and nanosecond
+  mtime of the file, archive or project image source. For PixInsight, the
+  preview, viewer and saved analysis also use the image index and resolved
+  paths, sizes and nanosecond mtimes of both project.xosm and the backing file.
+  Rows without the required identity remain usable offline until the source
+  can be read. Debounce edits 500 ms.
 - **One file browser** (`components/fits/FileBrowser.tsx`) serves every file
   and folder chooser, workspace locations included (`plainFolders`,
   `allowNewFolder`, `startPath`; v0.54.0). Workspace screens once had their
@@ -128,7 +160,8 @@ Shared architecture, checks, and privacy rules live in [CLAUDE.md](../CLAUDE.md)
   opens the file. Stretch sliders change local state and render only on
   **Apply**; the Auto/None and Linked/Unlinked toggles and Reset apply at once.
   Show the Extension selector (not "HDU") only when a file has more than one
-  image extension. The analyzer sidebar never scrolls horizontally: inner
+  image extension. When there is exactly one image, open its HDU even if the
+  primary HDU is empty. The analyzer sidebar never scrolls horizontally: inner
   containers use `minWidth: 0` and `overflowX: hidden`.
 
 ## Colour subs and camera raw files
@@ -160,7 +193,8 @@ v0.55.0. The spec is
   then "On screen": the displayed R, G, B, K, hex and named colour that
   v0.54.1 showed. v0.55.0 first dropped those rows; Fred noticed and they
   were restored (2026-11-18). While the next value loads, the last one
-  stays (`placeholderData`, via `pixelPlaceholderData`). The "Move over
+  stays (`placeholderData`, via `pixelPlaceholderData`). If it belongs to
+  a different pixel, show its coordinates beside the reading. The "Move over
   the image" prompt shows only when no pixel is hovered, and a value never
   carries over to another file.
 - **Where the pattern comes from** (`services/cfa.py`): raw files from
@@ -168,7 +202,8 @@ v0.55.0. The spec is
   `ColorFilterArray`. Nothing is guessed from the equipment data: a
   sensor's `bayer_pattern` has no defined row order. The analyzer offers a
   view-only "Colour pattern" choice instead, which is never stored and never
-  measured.
+  measured. Only mono extensions accept a view override. Refreshing the
+  extension after a header save clears the choice when a pattern is recorded.
 - **The FITS rule**, in stored-row (numpy) order:
   - `TOP-DOWN`, or no `ROWORDER` (recorded as an assumption): `BAYERPAT`
     applies directly, shifted by `XBAYROFF`/`YBAYROFF`;
@@ -328,6 +363,9 @@ v0.55.0. The spec is
   replaces the shown one and restarts its 15 s timer; moving the mouse away
   doesn't dismiss it. Separate per-wand toasts would stack when the nav's
   wand and a page's wand are both used.
+- `apiFetch` formats server errors through `lib/errorText.ts` before exposing
+  the message. Use `ApiError.detail` for structured fields, including plate
+  solve attempts and workspace problems.
 
 ## The Home page
 
@@ -453,15 +491,25 @@ v0.55.0. The spec is
 
 ## Equipment and seed data
 
+- The My Equipment lists start new forms with the Mine box checked. Plain
+  Add starts unchecked. Editing restores the saved flag.
+
 - Normalize equipment; no generic `custom_fields` JSON. Vocabularies such as
   drive type, passband line, software/interface categories and sensor/Bayer type
   are CHECK-constrained. A telescope has exactly one native configuration and
   at least one configuration. Camera `effective_*` values override its sensor.
   Use measured optical-configuration focal lengths when available rather than
   assuming the nominal marketed focal length.
+- The telescope form saves connectors, changed configurations and explicit
+  retirements with the parent in one transaction. Adding a native configuration
+  revives a retired native row in place so rigs retain its ID. Promoting an
+  existing configuration clears the retired row's native flag to free the
+  unique index slot.
 - Retire equipment with `active=0`; support restore/include-retired. Selecting a
   default rig clears the other defaults in the same transaction. Removing a
   rig's filter wheel removes its slots in the same transaction.
+- Switching to a smaller wheel keeps assignments within its capacity and
+  lists the occupied slots removed from the draft.
 - A filter's name alone cannot identify equipment. Different rigs can use
   different filters with the same band label. Equipment comes from user-declared
   rigs, not an automatic FITS resolver.
@@ -474,6 +522,8 @@ v0.55.0. The spec is
   own column. Peak QE is within **400–700 nm**, with wavelength stored separately.
 - A `filter_passband` row represents an emission line usefully passed, not one
   physical window. Lines may share a bandwidth; **never sum bandwidth across rows**.
+  The filter form requires a line name. The parent request saves new and edited
+  passbands and retires explicit IDs in one transaction. Omitted rows stay active.
 - Seed `rig` only for inseparable smart telescopes; ordinary rigs are user
   records. Load rigs last, after their components. `is_default`, `sort_order`,
   and `is_mine` are user-managed, not seeded. Renaming a seeded rig marks it edited.
@@ -641,6 +691,11 @@ Since v0.47.0. Spec: [v0.47.0 design](superpowers/specs/2026-11-07-v0.47.0-desig
   Pick the automatic main by nearest center, then largest on a tie. Reproject
   overlay coordinates from stored WCS on read, off the event loop.
   The stored solve is view-only; delete it with confirmation before re-solving.
+- The first solve picks one main target (`services/main_target.py`): Messier and
+  named objects first, then NGC/IC/Sharpless/Caldwell, then the rest; within a
+  group, large and near the centre wins (Fred, 2026-12-30). The nearest object
+  alone was often a faint knot inside the nebula. A project that already has
+  main targets never gets another from a new solve.
 - `project_target` is the single source for main targets (overview chips and
   solve-tab stars). Main targets survive deletion of a solve; derived solve
   objects and its rendered image do not. Reuse `DsoAnnotationOverlay` in both
@@ -725,6 +780,38 @@ Since v0.47.0. Spec: [v0.47.0 design](superpowers/specs/2026-11-07-v0.47.0-desig
   locations. The same physical file in two projects has independent rows.
   Re-ingest is idempotent within a project; tests need distinct pixels when they
   intend distinct files. Scope catalog queries directly by `project_id`.
+- **A changed path** links to an existing image of the incoming hash when
+  possible. Otherwise, reuse the original row of the same kind only if this
+  path was its sole location and the old hash appeared nowhere in the scan.
+  A second copy, even in an unscanned folder, keeps the original. A rename
+  or swap can cross folders, so defer changed paths until all folders have
+  saved. A change between sub and master clears the opposite location link.
+  A scan clears stale links on older locations linked to both kinds of
+  image, including offline paths. The category and stored file hash must
+  identify exactly one of the two images. That repair waits for the final
+  transaction with the orphan sweep, so cancelling can't leave a counted
+  light without a file. When nothing tells the two apart, a changed file
+  gets a new row, so old corrections can't move to a different exposure.
+  - An incomplete FITS file never replaces a cataloged frame: it may still be
+    copying. Its location becomes `hash_mismatch` until a complete file is
+    scanned there.
+  - Analysis hashes a recorded path before measuring it, and skips one that no
+    longer holds the frame. Existing measurements stay.
+  - In-place replacement refreshes the hash and header fields, preserves user
+    type and filter corrections, rig assignment and setup stamps, and clears
+    all quality measurements and analysis state. A late analysis result must
+    still match the measured hash and frame type before it can write. A
+    mismatch counts as skipped and leaves the pending state untouched.
+  - After saving folders, sweep only this project's images with no remaining
+    location, as on folder removal. This also removes old unlinked rows on
+    single-folder scans. Clear a dangling cover reference and let the foreign
+    keys remove setup stamps and detach related events. Missing, unreadable
+    and offline files keep their locations. Preserve notes, attached session
+    records and hand-entered batches.
+  - A scan updates `file_location.last_verified_status`. Frame and master
+    listings and thumbnails prefer verified copies, then legacy locations,
+    then missing or unreadable ones. Quality analysis tries the other
+    locations if the first read fails.
 - Ingest commits then lets users correct facts. Classify from headers, never
   directory names. `NCOMBINE`, `STACKCNT`, master image types and PixInsight
   history route masters/stacks to `processed_image`, outside exposure totals.
@@ -746,14 +833,24 @@ Since v0.47.0. Spec: [v0.47.0 design](superpowers/specs/2026-11-07-v0.47.0-desig
   - **Unreadable folder:** an offline or unreadable folder changes nothing and
     reports a folder-level error.
   - **Transactions:** each folder is one transaction, with a savepoint per file.
-    The post-pass doesn't change which files are cataloged. It begins by
-    clearing every frame's rig, and it commits only with the run's final
+    Only committed folders contribute replacement candidates. The post-pass
+    saves those changes, sweeps orphans, reclassifies dark-flats and rebuilds
+    rig assignments and sessions. It commits only with the run's final
     status. So a failed or cancelled run rolls back before recording its
     status: `CancelledError` isn't an `Exception`, and quitting the app
     mid-scan cancels the request after `serve.py`'s 10 s graceful
     shutdown. Before v0.54.1 an interruption committed a half-saved folder
     or frames without rigs.
   - **Folder removal** deletes the rows no other bound folder can retry.
+    The Files tab requests empty-only removal first. If catalog entries
+    exist, the user must confirm the loss of corrections and measurements
+    for frames with no other copy. The server checks under a write lock.
+  - **Permanent project deletion** moves the folder aside before deleting
+    the project. A failed move refuses deletion. If cleanup fails after
+    commit, show the remaining folder path with the successful deletion.
+- A readable FITS header with a short primary data block still catalogs.
+  The scan reports the incomplete copy in its problem list. This check uses
+  the declared file extent and applies to archive members too.
 - Adding project images verifies the XISF behind every path before inserting,
   including `.pxiproject::index` references to an XISF. The request is all or
   nothing: 422 `"{file}: {message}"`. Other resolution failures keep the earlier
@@ -837,7 +934,9 @@ Since v0.47.0. Spec: [v0.47.0 design](superpowers/specs/2026-11-07-v0.47.0-desig
     committed.
   - Night setup moves and "from now on" rig changes keep updating batches
     directly.
-  - Replace auto rows and preserve manual rows. Derived rows are read-only
+  - Automatic refresh keeps identical batches and their IDs. Replace auto
+    rows when the batches differ or the user explicitly rebuilds, and
+    preserve manual rows. Derived rows are read-only
     (409 on edit/delete), and a setup edit on a replaced batch id refetches.
   - A no-change rescan of 3,000 frames over 60 nights costs about 13 ms more.
 - Night counts and first/last imaging dates use light frames only. Calibration
@@ -945,7 +1044,9 @@ Since v0.47.0. Spec: [v0.47.0 design](superpowers/specs/2026-11-07-v0.47.0-desig
   the camera's full scale.
 - Catalog cells use their dedicated thumbnail endpoint, never the full-image
   endpoint: decimate raw data first, cache JPEGs by content hash/size, bound
-  concurrency (3), and fetch lazily. Ingest is single-flight (409 if busy), with
+  concurrency (3), and fetch lazily. The browser URL includes the content hash
+  as `v` so a replacement under the same frame ID gets a fresh thumbnail.
+  Ingest is single-flight (409 if busy), with
   per-run process pools and database writes in the main process.
 
 ## Gallery and project images
@@ -1465,6 +1566,11 @@ Design: [v0.48.0 spec](superpowers/specs/2026-11-09-v0.48.0-design.md).
   to lights; median/background apply to every frame type. `ok`, `no_stars`, and
   `unreadable` are distinct outcomes; stamp failures so offline files do not
   retry forever.
+  A failed re-analysis reports the failure and preserves the existing
+  measurements, status and stamp.
+- Any change of effective frame type clears star measurements and the analysis
+  stamp, including automatic classification on a same-hash rescan. Compare
+  dark-flats after exposure matching. Median, background and their units remain valid.
 - Keep `QUALITY_SETTINGS` frozen; changing detection settings makes stored
   measurements incomparable and requires invalidation. `analyze_array` is shared
   with the analyzer. Workers disable GPU and must not call `compute_image_stats`.
@@ -1479,6 +1585,10 @@ Design: [v0.48.0 spec](superpowers/specs/2026-11-09-v0.48.0-design.md).
   Source floats do not establish real camera ADU.
 
 ## DSO catalog and references
+
+- Reload all treats intentionally skipped sources as normal. A skip with an
+  error still warns. The update badge requires an installed version and a
+  newer release or query revision. A first download uses the Fetch action.
 
 - Vendor only NightCrate editorial CSVs, not external catalogs. Download sources
   on demand to `APP_DIR/catalogs/`. The Melotte list is NightCrate's own
@@ -1754,8 +1864,18 @@ Design: [v0.48.0 spec](superpowers/specs/2026-11-09-v0.48.0-design.md).
   custom polyline, any number of artificial flat horizons. Last-horizon deletion
   is 422. Location edits **stage horizons**; Save applies atomically, Cancel
   discards. This intentionally differs from immediate project saves.
+- Horizon imports accept UTF-8 with or without a byte order mark. An
+  automatically estimated Bortle class follows SQM edits until the user
+  chooses a class. Editing a saved assignment preserves its horizon until
+  the user changes the horizon or location.
 - Store raw horizon points in `[0,360)`, never 360. Smoothing is derived, not
   persisted. Display wraps to `[-180,+180]` with virtual south-seam points.
+  The chart interpolates both ends on the same circular profile as Planner.
+  With 0°/0° and 90°/30° points, south is 20°.
+- Duplicate bearings keep their altitude order. Use 0.01° spacing where
+  possible and divide tighter gaps evenly before the next bearing or 360°.
+  The point editor preserves the full bearing. All three exports use the
+  shortest round-tripping bearing in plain decimal notation.
 - Visibility samples all active DSOs every five minutes during astronomical
   darkness, then filters in memory. Cache by location/date/horizon and both
   location/horizon update timestamps, for 6 hours; catalog and database
@@ -1806,11 +1926,19 @@ Design: [v0.48.0 spec](superpowers/specs/2026-11-09-v0.48.0-design.md).
   The list reads coordinates and metadata in one such query; chunked id
   lists measured no faster (2026-11-03).
 - Moon separation is closest approach during target visibility, not at transit.
+  Annual grids use elapsed UTC time between local noons. Look up illumination
+  at each following local midnight, including across daylight-saving changes.
+  The saved Moon separation initializes the annual chart and new assignments
+  with the filter off. Existing assignments restore their saved controls.
   Before comparing a distance-bearing astropy Sun/Moon coordinate with an ICRS
   target, use `astronomy.direction_only`; frame-origin translation otherwise
   corrupts the sky direction. Same-frame Sun–Moon separations are safe.
-- Moon rise/set needs a **48 h midnight-anchored grid** (the lunar day is longer
-  than 24 h). Now-status calculations need both darkness boundaries.
+- Moonrise and moonset are the ones **between that evening's sunset and the
+  next sunrise** (Fred, 2026-12-30; before v0.56.0 a 48 h search from midnight
+  showed times already past). A time that doesn't occur then is null, and
+  `up_at_start` lets Tonight say why (`lib/moonEvents.ts`); Weather leaves it
+  out. Without a sunset or sunrise, noon to noon stands in. The Moon's effect on
+  dark hours and verdicts comes from `moon_runs`, not from these times.
 - **Dense crossing grids are splined** (v0.41.9).
   - **Where:** the 24 h Sun grid in `compute_night_summary` and the 48 h Moon
     grid in `_moon_rise_set`.
@@ -1836,13 +1964,30 @@ Design: [v0.48.0 spec](superpowers/specs/2026-11-09-v0.48.0-design.md).
   Search text and Plan-a-Night date are ephemeral. New persisted fields need
   Python Settings, TS Settings, store, and `buildPayload` entries. Coalesce writes
   and skip no-ops; do not restore browser-only persistence for these fields.
+- Calendar drags reorder visible wishlist sections in their existing places
+  in the full list. Ties resolve by section ID and a reorder renumbers the list.
+- Removing a wishlist favourite cascades to its assignments, dates and notes.
+  Every star button removes through `useRemoveFromWishlist`, which confirms
+  first when the target has assignments. An unknown count requires a fresh read.
+  The client sends the expected count and the server checks it under a write
+  lock before deletion. A mismatch refreshes the dialog and requires another
+  confirmation. Older clients can omit the count.
 - Wishlist chart snaps retain the original `Date`; a pixel→date round trip can
   land 1 ms before a boundary and break range tooltips.
+  A snapped crossing positions the marker. Its readout uses the same sampled
+  night for the date, hours and Moon data.
+- Wishlist drag previews are temporary. Cancel, dropping outside a section
+  or dropping on the dragged item restores the previous order. Apply the final
+  drop target to the order at drag start. A saved move refreshes both the full
+  wishlist and calendar.
 - Planner thumbnails use IntersectionObserver (`rootMargin: '400px'`) to mount
   images near the nested scroll viewport. Native image lazy loading stalled
   below the first viewport here. Keep eager callers eager.
 - Score in the backend for Plan-a-Night only. Moon impact combines global sky
   glow and target proximity (default 60/40), with filter-specific sensitivities.
+  Nights without astronomical darkness have no score even at a zero-hour
+  minimum. The ideal coverage slider uses whole percentage points from 1 to
+  500 and displays the saved value.
   Meridian timing uses true transit plus a default 2 h boundary buffer.
 - Observability minimum altitude must be at least 10° for the airmass formula.
   Cluster modifiers apply to `OCl`, `GCl`, `*Ass`, not `Cl+N`. Detail-panel
@@ -1860,12 +2005,17 @@ Design: [v0.48.0 spec](superpowers/specs/2026-11-09-v0.48.0-design.md).
 - Preserve PHD2 metric conventions: population-standard-deviation RMS,
   corrections-subtracted RA drift, unguided-frame Dec drift, sign-preserving
   peak, and declination-aware polar-alignment error. Backend/viewport math agree.
+- For disjoint selections, calculate drift within each uninterrupted run
+  and weight each rate by its duration. Calculate polar alignment error
+  from the combined Dec rate. Dispersion ellipses and elongation use the
+  covariance principal angle `½ atan2(2 cov_xy, var_x − var_y)`.
 - Tabs are Section Info, Guiding, Dispersion (guiding sections only), and Data.
   Spectrum/FFT and unguided RA reconstruction were removed as unreliable; do not
   restore them from historical plans.
 - Recent files persist in `phd2_recent_files`; the API client owns requests,
   while the lib helper handles legacy localStorage migration/display utilities.
   Export returns the visible section/time range as a PHD2-format log.
+  Change the export path together with the parsed log on a successful open.
 
 ## Plate solving
 
@@ -1874,6 +2024,8 @@ Design: [v0.48.0 spec](superpowers/specs/2026-11-09-v0.48.0-design.md).
 - Run ASTAP through `asyncio.create_subprocess_exec`; **never pass `-update`**.
   Direct outputs to a temporary directory with `-o` and read the `.ini` sidecar.
   Resolve macOS `.app` executables under `Contents/MacOS/`.
+  The ASTAP picker treats a bundle as a selectable file. Standard image
+  dimensions come from Width and Height when FITS axes are absent.
 - Convert archive/project images, XISF, and FITS whose image is in an
   extension (HDU > 0) to temporary FITS, retaining focal length, pixel size and
   coordinate hints. Ordinary supported files pass directly. Use a fresh buffer
@@ -2157,6 +2309,9 @@ Design: [v0.48.0 spec](superpowers/specs/2026-11-09-v0.48.0-design.md).
 
 - **The panel.** One inline `PlateSolvePanel` sits beside the image: in the
   project tab, and in the Image Analyzer's Identify sidebar.
+  - The analyzer host supplies visibility, including the open project viewer.
+    With stars installed, a blind solve needs a built field range. Offer to
+    build a range or supply a starting position when neither is available.
   - Solving is never modal.
   - The old dialog was removed (Fred, 2026-10-30), together with "From
     Reference Image" and the equipment scale picker.
@@ -2293,6 +2448,8 @@ archived in [imaging-quality-model.md](archive/imaging-quality-model.md).
   and the UI resets them. Controls that don't apply (gear under `hours_lost`,
   or nights no longer listed) are ignored and reported back. The night's hours
   always cover the natural span plus any control times.
+  The whole-hour grid spans the gear times and every returned hour, including
+  hours added by imaging controls.
 - **The night anchor** is the display-timezone wall clock: before local noon it
   is the previous date (`tonight_date`, and the frontend `tonightDate`).
 - **The darkness setting is independent of the Moon.** The Moon only counts
@@ -2349,6 +2506,8 @@ archived in [imaging-quality-model.md](archive/imaging-quality-model.md).
     - **"Show Uncertain"** keeps the comparison rules. All night: a Go/No
       split is Uncertain. Short session: all expected models must share one
       usable window, or the night is Uncertain.
+      The checklist describes agreement on the session result in this mode.
+      Only a majority comparison can report agreement hour by hour.
     - **Default forecast and missing values, by mode:**
       - **Majority:** `best_match` decides an hour, labelled, only where no
         ticked model is *expected* at that hour.
@@ -2409,12 +2568,19 @@ archived in [imaging-quality-model.md](archive/imaging-quality-model.md).
 
 ## Calculators, settings, and diagnostics
 
+- JD and MJD clocks use the browser's UTC-based Unix time. Temperature
+  conversions reject values below absolute zero.
+
 - Calculator math runs server-side. The sidereal clock ticks locally between
   60 s refreshes. Backend `HH:MM` strings are already display-local; pass them
   through without interpreting them as UTC. Render formulas with
   `components/calculators/Math.tsx` (`Inline`/`Block`), which calls KaTeX
   directly. `react-katex` was removed because it pinned KaTeX 0.16. Formulas
   are hard-coded TeX; keep KaTeX's default `trust: false`.
+- Pixel Scale, Field of View, File Size and Airmass clear the previous answer
+  when validation or the calculation fails. Airmass keeps its last loaded
+  reference table visible. A blank manual observation time
+  in RA/Dec conversion is invalid. Only "Use current time" sends a null time.
 - Clock order persists in DB settings; use single-container dnd-kit sorting
   plus click-to-add. Location-aware calculators declare `aware: true` and share
   `CalculatorLocationBar` / the session-only calculators location store.
@@ -2436,6 +2602,8 @@ archived in [imaging-quality-model.md](archive/imaging-quality-model.md).
       keeps being dropped. A clean load resets that, so damage that returns
       is reported again.
   - **Saving** is `PATCH /api/settings` with only the changed fields.
+    Numeric fields keep drafts while typing and validate on blur or Enter.
+    Worker limits are positive whole numbers, with blank meaning automatic.
     - Read, merge, validate and write share one `BEGIN IMMEDIATE`
       transaction, so two saves at once can't break the threshold order
       between them.
@@ -2530,9 +2698,16 @@ these are the constraints and traps found while building it.
   restores.
 - **Removing a workspace with its folder deletes the whole folder,** so
   `DELETE /api/admin/database?delete_file=true` refuses when the folder
-  holds another known workspace (the active one included). New workspaces
+  holds another known workspace (the active one included). For the same
+  reason, creating a workspace in a folder that already holds files asks first
+  (409 `folder_not_empty`, then `confirmed: true`). New workspaces
   default to the folder *beside* the active one; on Windows a `/`-only
   parent rule once proposed a folder inside it (v0.54.0).
+  The Admin dialog warns about original images directly above the button
+  that deletes the folder.
+- The startup recovery screen uses setup when the active workspace is
+  blocked. The Admin dialog uses create then activate when another workspace
+  remains open. Both display activation errors.
 - **While a workspace is refused, nothing opens its database.**
   `get_db_path()` raises `WorkspaceUnavailable`, which becomes a 409, and
   code that read `config.active_db` itself uses `active_db_path_or_none()`.
@@ -2608,6 +2783,10 @@ these are the constraints and traps found while building it.
   Automatic checks run only when the frontend asks and 24 h have passed
   since the last *attempt*. "Check now" and opening the Catalogs section
   still contact GitHub.
+  With automatic checks enabled, the visible host refreshes local update
+  status every minute so an open window can detect when a check becomes due.
+  Admin uses `available_app_version` to name a newer release even after
+  Later or Skip this version hides its notice.
 - **Minimum OS per platform** (v0.55.0).
   - `release.yml` writes `"min_os"` into a platform's `latest.json` entry,
     from `tauri.conf.json`'s `minimumSystemVersion` (macOS `14.0`, which

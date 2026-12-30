@@ -1,3 +1,4 @@
+import { exportLog } from "@/lib/guidingDisplay";
 /**
  * PHD2 Guide-Log Analyzer page — standalone log viewer with Guiding,
  * Dispersion, and Data tabs.
@@ -27,7 +28,7 @@ import Tooltip from "@mui/material/Tooltip";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import { parseGuideLog } from "@/api/phd2";
 import { setActivity } from "@/api/client";
-import { computeGuidingMetrics, computeSettleIntervals } from "@/lib/phd2GuidingMetrics";
+import { computeGuidingMetrics, computeSettleIntervals, selectionRuns } from "@/lib/phd2GuidingMetrics";
 import ScatterPlot from "@/components/phd2/ScatterPlot";
 import EventList from "@/components/phd2/EventList";
 import type { TimeSeriesChartHandle } from "@/components/phd2/TimeSeriesChart";
@@ -61,12 +62,13 @@ const TAB_HELP: Record<number, string> = {
 
 export default function Phd2AnalyzerPage() {
   const {
-    activePath, setActivePath,
+    activePath, setLoadedLog,
     pathInput, setPathInput,
     selectedIndex, setSelectedIndex,
-    parsed, setParsed,
+    parsed,
     tab, setTab,
   } = usePhd2Store();
+  const [exportError, setExportError] = useState<{ section: object; message: string } | null>(null);
   const [browserOpen, setBrowserOpen] = useState(false);
   // Lazy-mount the Data tab. The heavy DataTable useMemo pass (14
   // columns × 7 500 rows) was competing for the first render with the
@@ -120,11 +122,7 @@ export default function Phd2AnalyzerPage() {
       setActivity(`Parse log ${path.split("/").pop() ?? "file"}`);
       return parseGuideLog(path);
     },
-    onSuccess: (data, { path }) => {
-      setParsed(data);
-      // Select the first guiding section if present; else the first section.
-      const firstGuiding = data.sections.find((s) => s.section.kind === "guiding");
-      setSelectedIndex(firstGuiding?.section.index ?? data.sections[0]?.section.index ?? 0);
+    onSuccess: (_, { path }) => {
       // Only record successfully-parsed logs in the recent-files
       // history so a typo path or unreadable file doesn't pollute
       // the list.
@@ -148,7 +146,7 @@ export default function Phd2AnalyzerPage() {
     if (selected && selected.section.kind !== "guiding" && tab === 2) {
       setTab(1);
     }
-  }, [selectedIndex]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Settle intervals for the selected guiding section — derived once
   // per section and reused by both the chart shading and the
@@ -185,45 +183,29 @@ export default function Phd2AnalyzerPage() {
   // subtract union of exclusions (Shift+Alt-drag). Guiding sections
   // only — calibration has no chart so there's no viewport to speak
   // of.
+  const bands = useMemo(
+    () => selections.length ? selections : viewport ? [viewport] : [],
+    [selections, viewport],
+  );
   const viewportSamples = useMemo(() => {
     if (!selected || selected.section.kind !== "guiding") return null;
-    const base = (() => {
-      if (selections.length > 0) {
-        return selected.section.samples.filter((s) =>
-          selections.some(
-            ([t0, t1]) => s.time_seconds >= t0 && s.time_seconds <= t1,
-          ),
-        );
-      }
-      if (viewport) {
-        const [t0, t1] = viewport;
-        return selected.section.samples.filter(
-          (s) => s.time_seconds >= t0 && s.time_seconds <= t1,
-        );
-      }
-      return selected.section.samples;
-    })();
-    if (exclusions.length === 0) return base;
-    return base.filter(
-      (s) =>
-        !exclusions.some(
-          ([e0, e1]) => s.time_seconds >= e0 && s.time_seconds <= e1,
-        ),
-    );
-  }, [selected, viewport, selections, exclusions]);
+    return selectionRuns(selected.section.samples, bands, exclusions).flat();
+  }, [selected, bands, exclusions]);
 
   const viewportMetrics = useMemo(() => {
     if (!viewportSamples || !selected) return null;
     return computeGuidingMetrics(
-      viewportSamples,
+      selected.section.samples,
       selected.section.events,
       selected.metrics.arcsec_scale,
       {
+        selections: bands,
+        exclusions,
         includeSettle,
         declinationDeg: selected.section.header.declination_deg,
       },
     );
-  }, [viewportSamples, selected, includeSettle]);
+  }, [viewportSamples, selected, includeSettle, bands, exclusions]);
 
   const handleExportViewport = async () => {
     if (!activePath || !selected || !viewport) return;
@@ -233,11 +215,14 @@ export default function Phd2AnalyzerPage() {
       time_start: String(viewport[0]),
       time_end: String(viewport[1]),
     });
-    const res = await fetch(`/api/phd2/export?${params.toString()}`, { method: "POST" });
-    if (!res.ok) return;
-    const blob = await res.blob();
+    setExportError(null);
+    const result = await exportLog(`/api/phd2/export?${params.toString()}`, fetch).catch((err) => {
+      setExportError({ section: selected, message: err instanceof Error ? err.message : "Export failed." });
+      return null;
+    });
+    if (!result) return;
+    const { blob, filename } = result;
     const url = URL.createObjectURL(blob);
-    const filename = res.headers.get("Content-Disposition")?.match(/filename="(.+)"/)?.[1] ?? "PHD2_Export.txt";
     const a = document.createElement("a");
     a.href = url;
     a.download = filename;
@@ -253,9 +238,10 @@ export default function Phd2AnalyzerPage() {
   const openPath = (path: string) => {
     const trimmed = path.trim();
     if (!trimmed) return;
-    setActivePath(trimmed);
     setPathInput(trimmed);
-    parseMutation.mutate({ path: trimmed });
+    parseMutation.mutate({ path: trimmed }, {
+      onSuccess: (data, { path }) => setLoadedLog(path, data),
+    });
   };
 
   const handleOpen = () => openPath(pathInput);
@@ -423,6 +409,9 @@ export default function Phd2AnalyzerPage() {
             </>
           )}
         </Stack>
+        {exportError && exportError.section === selected && (
+          <Alert severity="error" onClose={() => setExportError(null)}>{exportError.message}</Alert>
+        )}
         {parseMutation.isError && (
           <Alert severity="error" sx={{ mt: 1 }}>
             {(parseMutation.error as Error).message}

@@ -616,6 +616,8 @@ def score_targets(
         moon_sep_row = ts.moon_separation_deg[row_idx] if have_row else None
 
         failures = _run_gates(item, visible_row, settings, has_rig)
+        if dark_start is None or dark_end is None:
+            failures.append("no astronomical darkness tonight")
         if failures:
             out[item.dso_id] = TargetScore(
                 dso_id=item.dso_id,
@@ -628,9 +630,8 @@ def score_targets(
             )
             continue
 
-        # Gates passed → snapshot arrays + dark-window endpoints exist
-        # by construction (gate_min_obs_hours would have tripped
-        # otherwise). Asserts are type narrowing, not runtime checks.
+        # Gates passed → snapshot arrays + dark-window endpoints exist.
+        # Asserts are type narrowing, not runtime checks.
         assert alt_row is not None  # nosec B101
         assert visible_row is not None  # nosec B101
         assert moon_sep_row is not None  # nosec B101

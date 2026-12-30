@@ -26,6 +26,7 @@ import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from io import StringIO
 
 import numpy as np
@@ -159,55 +160,31 @@ def _validate_altitude(alt: float, context: str) -> float:
 def _offset_duplicates(
     points: list[tuple[float, float]],
 ) -> tuple[list[tuple[float, float]], list[str]]:
-    """Points are sorted ascending by azimuth on entry. When two or more
-    consecutive points share an azimuth, offset the duplicates by +0.01°
-    each so the composite PK on ``(horizon_id, azimuth_deg)`` accepts them.
-    Matches N.I.N.A.'s convention for vertical obstructions.
-
-    Two edge cases the naive +0.01° rule fails on:
-    - **Near the 360° seam:** raw offset can push the point ≥ 360°,
-      violating the ``azimuth_deg ∈ [0, 360)`` CHECK / Pydantic
-      ``Field(lt=360.0)``. Wrap modulo 360 so the seam case stays in
-      range.
-    - **Collision with the next real point:** input ``[(10.00, _),
-      (10.00, _), (10.02, _)]`` under the naive rule becomes
-      ``[(10.00, _), (10.01, _), (10.02, _)]`` — which then collides
-      PK-wise with the genuine 10.02 point on the next iteration
-      (dropping it silently when SQLite rejects the duplicate). Cap
-      each offset so it never steps past the next real azimuth
-      minus a small guard.
-    """
+    """Fit each vertical obstruction between its bearing and the next point."""
     out: list[tuple[float, float]] = []
     warnings: list[str] = []
-    last_az: float | None = None
-    same_az_offset = 0
-    n = len(points)
-    for i, (az, alt) in enumerate(points):
-        if last_az is not None and abs(az - last_az) < 1e-9:
-            same_az_offset += 1
-            raw_offset = 0.01 * same_az_offset
-            # Cap so we don't leak into the next real azimuth.
-            next_real_az: float | None = None
-            for j in range(i + 1, n):
-                if abs(points[j][0] - az) > 1e-9:
-                    next_real_az = points[j][0]
-                    break
-            if next_real_az is not None:
-                # Guard: leave at least 1e-3° between the last offset
-                # and the next real point.
-                max_offset = next_real_az - az - 1e-3
-                if max_offset > 0 and raw_offset > max_offset:
-                    raw_offset = max_offset
-            new_az = (az + raw_offset) % 360.0
+    start = 0
+    while start < len(points):
+        az = points[start][0]
+        end = start + 1
+        while end < len(points) and points[end][0] - az < 1e-9:
+            end += 1
+
+        # Keep N.I.N.A.'s 0.01° spacing where possible. In a tight gap
+        # distribute the entire run evenly, leaving room for the next point.
+        limit = points[end][0] if end < len(points) else 360.0
+        step = min(0.01, (limit - az) / (end - start))
+        out.append(points[start])
+        for offset in range(1, end - start):
+            new_az = az + offset * step
+            if not out[-1][0] < new_az < limit:
+                raise HorizonParseError(f"Too many points to separate at azimuth {az}.")
             warnings.append(
                 f"Duplicate azimuth {az:.2f} offset to {new_az:.2f} "
                 "to preserve vertical-obstruction point."
             )
-            out.append((new_az, alt))
-        else:
-            same_az_offset = 0
-            out.append((az, alt))
-            last_az = az
+            out.append((new_az, points[start + offset][1]))
+        start = end
     return out, warnings
 
 
@@ -252,6 +229,11 @@ def parse_horizon_text(text: str, source_filename: str | None = None) -> Horizon
 # ── Exporters ─────────────────────────────────────────────────────────────────
 
 
+def _fmt_azimuth(value: float) -> str:
+    """Expand the shortest round-tripping float representation without exponents."""
+    return format(Decimal(str(value)), "f").removesuffix(".0")
+
+
 def _fmt_float(value: float) -> str:
     """Format with up to 2 decimal places, trailing zeros trimmed."""
     text = f"{value:.2f}".rstrip("0").rstrip(".")
@@ -268,7 +250,7 @@ def export_nina_hrz(location_name: str, points: list[tuple[float, float]]) -> st
         "",
     ]
     for az, alt in sorted(points, key=lambda p: p[0]):
-        lines.append(f"{_fmt_float(az)} {_fmt_float(alt)}")
+        lines.append(f"{_fmt_azimuth(az)} {_fmt_float(alt)}")
     return "\n".join(lines) + "\n"
 
 
@@ -278,7 +260,7 @@ def export_csv(points: list[tuple[float, float]]) -> str:
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerow(["azimuth_deg", "altitude_deg"])
     for az, alt in sorted(points, key=lambda p: p[0]):
-        writer.writerow([_fmt_float(az), _fmt_float(alt)])
+        writer.writerow([_fmt_azimuth(az), _fmt_float(alt)])
     return buf.getvalue()
 
 
@@ -321,7 +303,7 @@ def export_stellarium_zip(
 ) -> bytes:
     """Stellarium polygonal-landscape zip bundle."""
     horizon_lines = [
-        f"{_fmt_float(az)} {_fmt_float(alt)}" for az, alt in sorted(points, key=lambda p: p[0])
+        f"{_fmt_azimuth(az)} {_fmt_float(alt)}" for az, alt in sorted(points, key=lambda p: p[0])
     ]
     horizon_txt = "\n".join(horizon_lines) + "\n"
     landscape_ini = _STELLARIUM_LANDSCAPE_INI.format(

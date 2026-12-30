@@ -60,7 +60,7 @@ interface SourceRowProps {
    *  display name so users notice without hunting for a bumped version
    *  string. Sources that don't have a remote-version semantic simply never
    *  set this. ``tooltip`` lets the caller explain WHY an update is offered
-   *  (new data upstream, query_version bump, first-run download, …). */
+   *  (new data upstream, query_version bump, …). */
   updateAvailable?: boolean;
   updateTooltip?: string;
   /** Blocking message shown inline when the row's fetch fails. */
@@ -524,11 +524,7 @@ export default function CatalogsAdminSection() {
               : undefined
           }
           updateAvailable={openngcRemote.data?.has_update ?? false}
-          updateTooltip={
-            openngcInstalled == null
-              ? "OpenNGC hasn't been fetched yet — the GitHub release is available to download."
-              : `OpenNGC release ${openngcRemote.data?.latest_tag ?? ""} is newer than your installed ${openngcInstalled}. Click Fetch to update.`
-          }
+          updateTooltip={`OpenNGC release ${openngcRemote.data?.latest_tag ?? ""} is newer than your installed ${openngcInstalled}. Click Fetch to update.`}
           error={errors["openngc"] ?? null}
           onDismissError={() => setErrors((prev) => ({ ...prev, openngc: null }))}
           busy={isRowBusy("openngc")}
@@ -548,8 +544,6 @@ export default function CatalogsAdminSection() {
           rowCount={sourcesById.get("github_50mgc")?.row_count ?? null}
           license={sourcesById.get("github_50mgc")?.license ?? "CDS public"}
           subtitle="github.com/davidohlson/50MGC"
-          updateAvailable={mgc50Remote.data?.has_update ?? false}
-          updateTooltip="50 MGC hasn't been fetched yet — click Fetch to download from GitHub."
           error={errors["github_50mgc"] ?? null}
           onDismissError={() => setErrors((prev) => ({ ...prev, github_50mgc: null }))}
           busy={isRowBusy("github_50mgc")}
@@ -586,9 +580,7 @@ export default function CatalogsAdminSection() {
           subtitle="query.wikidata.org/sparql"
           updateAvailable={wikidataRemote.data?.has_update ?? false}
           updateTooltip={
-            wikidataRemote.data?.installed_fetched_at == null
-              ? "Wikidata hasn't been fetched yet — click Fetch to run the SPARQL query."
-              : wikidataRemote.data?.installed_query_version !==
+            wikidataRemote.data?.installed_query_version !==
                 wikidataRemote.data?.current_query_version
               ? `The SPARQL query has been extended since your last fetch (installed ${wikidataRemote.data?.installed_query_version ?? "?"} → current ${wikidataRemote.data?.current_query_version ?? "?"}). Fetching will pull the new columns (v0.21.1: SIMBAD + NED identifiers).`
               : "A fresh fetch will pull any new Wikidata entities added upstream since your last run."

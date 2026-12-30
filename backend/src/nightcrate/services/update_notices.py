@@ -102,6 +102,20 @@ def _reminder_due(state: UpdatesState, notice_id: NoticeId, now: datetime) -> bo
     return until is None or now >= until
 
 
+def available_app_version(
+    state: UpdatesState, current_version: str, install_kind: InstallKind, platform_key: str | None
+) -> str | None:
+    """Report availability independently of the user's reminder preferences."""
+    latest = state.latest_app
+    if latest is None or (install_kind != "source" and platform_key not in latest.platforms):
+        return None
+    version = parse_version(latest.version)
+    current = parse_version(current_version)
+    if version is not None and current is not None and version > current:
+        return latest.version
+    return None
+
+
 def compute_notices(
     state: UpdatesState,
     catalogs: CatalogInstall,
@@ -113,16 +127,11 @@ def compute_notices(
 ) -> list[Notice]:
     notices: list[Notice] = []
     latest = state.latest_app
-    latest_version = parse_version(latest.version) if latest else None
-    current = parse_version(current_version)
     if (
         latest
-        and latest_version is not None
-        and current is not None
-        and latest_version > current
+        and available_app_version(state, current_version, install_kind, platform_key)
         and latest.version != state.skipped_app_version
         and (state.app_later_until is None or now >= state.app_later_until)
-        and (install_kind == "source" or platform_key in latest.platforms)
     ):
         platform_present = platform_key is not None and platform_key in latest.platforms
         install_blocked = _macos_install_blocked(latest.min_os, platform_key)

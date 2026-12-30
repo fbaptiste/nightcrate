@@ -20,11 +20,13 @@ function TelescopeForm({
   item,
   onClose,
   onSaved,
+  defaultMine,
 }: {
   open: boolean;
   item: Telescope | null;
   onClose: () => void;
   onSaved: () => void;
+  defaultMine: boolean;
 }) {
   return (
     <TelescopeFormDialog
@@ -32,6 +34,7 @@ function TelescopeForm({
       telescope={item}
       onClose={onClose}
       onSaved={onSaved}
+      defaultMine={defaultMine}
     />
   );
 }

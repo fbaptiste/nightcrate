@@ -250,7 +250,10 @@ export default function LatLongCalc() {
         </ul>
         <p>
           Hemisphere suffixes (<code>N</code>/<code>S</code> for latitude,{" "}
-          <code>E</code>/<code>W</code> for longitude) override any leading sign.
+          <code>E</code>/<code>W</code> for longitude) set the direction.
+          Negative values conflict with N and E. For example, <code>-33 N</code>{" "}
+          is invalid, while <code>-33 S</code> and <code>33 S</code> both mean
+          33 degrees south.
         </p>
       </CalculatorAboutSection>
 

@@ -25,7 +25,7 @@ import {
   type IdentifiedDso,
   type ProjectSolve,
 } from "@/api/projectSolve";
-import { headerNumber } from "@/components/analyzer/analyzerHelpers";
+import { projectImageSize, scaleStage } from "@/lib/projectDisplay";
 import { FileBrowser } from "@/components/fits/FileBrowser";
 import ImagePreview from "@/components/plate-solve/ImagePreview";
 import PlateSolvePanel, {
@@ -130,8 +130,7 @@ export default function ProjectPlateSolveTab({ projectId, onMainsChange }: Props
     staleTime: Infinity,
   });
   const cards = headerQuery.data ?? [];
-  const width = headerNumber(cards, "NAXIS1");
-  const height = headerNumber(cards, "NAXIS2");
+  const { width, height } = projectImageSize(cards);
 
   const setChosen = (path: string | null) => {
     const next = new URLSearchParams(params);
@@ -265,6 +264,7 @@ export default function ProjectPlateSolveTab({ projectId, onMainsChange }: Props
           overflow: "auto",
           maxWidth: 520,
           display: "grid",
+          alignContent: "start",
           justifyItems: "start",
           gap: 1.25,
           py: 3.5,
@@ -275,9 +275,8 @@ export default function ProjectPlateSolveTab({ projectId, onMainsChange }: Props
           Place an image on the sky and identify its objects
         </Typography>
         <Typography color="text.secondary">
-          Plate solving identifies catalog objects in this image. Choose one or more main targets
-          to organize the project's folders and frames in the Files tab. Later, search will find
-          projects and frames by their main targets or by any object identified in them.
+          Plate solving identifies the catalog objects in your picture. You can then choose which
+          ones are the project's main targets, and find the project in Gallery by any object in it.
         </Typography>
         <Button
           variant="contained"
@@ -298,7 +297,7 @@ export default function ProjectPlateSolveTab({ projectId, onMainsChange }: Props
 
   if (chosenPath) {
     return (
-      <Box sx={{ height: "100%", overflow: "auto", maxWidth: 1240, display: "grid", gap: 1.5 }}>
+      <Box sx={{ height: "100%", overflow: "auto", maxWidth: 1240, display: "grid", alignContent: "start", gap: 1.5 }}>
         <Box
           sx={{
             display: "flex",
@@ -576,8 +575,8 @@ export default function ProjectPlateSolveTab({ projectId, onMainsChange }: Props
             )}
             {solve.scale_stage && (
               <>
-                <dt>Scale stage</dt>
-                <dd>{solve.scale_stage}</dd>
+                <dt>Scale search</dt>
+                <dd>{scaleStage(solve.scale_stage)}</dd>
               </>
             )}
             {solve.attempts.map((attempt, index) => (

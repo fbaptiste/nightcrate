@@ -23,6 +23,7 @@ from nightcrate.services.update_notices import (
     CatalogInstall,
     Notice,
     NoticeId,
+    available_app_version,
     compute_notices,
     is_check_due,
 )
@@ -38,6 +39,7 @@ class UpdatesStatus(BaseModel):
     check_automatically: bool | None
     install_kind: runtime.InstallKind
     current_version: str
+    available_app_version: str | None
     last_attempt_at: datetime | None
     last_success_at: datetime | None
     last_error: str | None
@@ -88,10 +90,14 @@ def _catalogs() -> CatalogInstall:
 def _status(state: UpdatesState, now: datetime | None = None) -> UpdatesStatus:
     now = now or _now()
     current_version = runtime.app_version()
+    platform_key = update_check.platform_key()
     return UpdatesStatus(
         check_automatically=state.check_automatically,
         install_kind=runtime.install_kind,
         current_version=current_version,
+        available_app_version=available_app_version(
+            state, current_version, runtime.install_kind, platform_key
+        ),
         last_attempt_at=state.last_attempt_at,
         last_success_at=state.last_success_at,
         last_error=state.last_error,
@@ -102,7 +108,7 @@ def _status(state: UpdatesState, now: datetime | None = None) -> UpdatesStatus:
             _catalogs(),
             current_version=current_version,
             install_kind=runtime.install_kind,
-            platform_key=update_check.platform_key(),
+            platform_key=platform_key,
             now=now,
         ),
         updated_from=(

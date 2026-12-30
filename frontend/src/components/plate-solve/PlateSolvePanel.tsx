@@ -12,6 +12,7 @@ import type {
 } from "@/api/plateSolve";
 import { fetchRigs } from "@/api/rigs";
 import { useStarCatalogStatus } from "@/api/starCatalog";
+import { nativeSolverSetup } from "@/lib/nativeSolverSetup";
 import { useSettingsStore } from "@/stores/settingsStore";
 import {
   buildRequest,
@@ -123,13 +124,11 @@ export default function PlateSolvePanel({
     staleTime: 60_000,
   });
   const starCatalog = useStarCatalogStatus(active);
-  const hasBuiltRange =
-    starCatalog.data?.ranges.some((range) => range.state === "built") ?? false;
   const appliedHasPosition =
     applied.position.kind === "target" ||
     (applied.position.kind === "header" && header.ra != null && header.dec != null);
-  const nativeAvailable =
-    !!starCatalog.data?.installed && (appliedHasPosition || hasBuiltRange);
+  const nativeSetup = nativeSolverSetup(starCatalog.data, appliedHasPosition);
+  const nativeAvailable = nativeSetup === "ready";
   const astapAvailable = !!settings?.astap_executable_path;
   const solverAvailable =
     applied.solver === "native" ? nativeAvailable : astapAvailable;
@@ -265,7 +264,7 @@ export default function PlateSolvePanel({
           ? ["Calculated", `${scale != null ? formatHintNumber(scale, "scale") : "?"}″/px`]
           : applied.scale.kind === "enter"
             ? ["Entered", `${scale != null ? formatHintNumber(scale, "scale") : "?"}″/px`]
-            : ["None", "Every scale is searched"];
+            : ["None", "The solver estimates the scale"];
 
   if (operation.status === "solving") {
     return (
@@ -345,6 +344,8 @@ export default function PlateSolvePanel({
       primaryLabel={primaryLabel}
       replacing={replacing}
       solverAvailable={solverAvailable}
+      nativeSetup={nativeSetup}
+      statusError={starCatalog.isError}
       astapAvailable={astapAvailable}
       onEdit={edit}
       onSolve={() => startSolve()}

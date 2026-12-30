@@ -36,6 +36,7 @@ import { fetchSingleTargetScore } from "@/api/planner";
 import { type Rig } from "@/api/rigs";
 import { type Location } from "@/api/locations";
 import { usePlannerStore } from "@/stores/plannerStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { displayConstellation } from "@/lib/constellations";
 import { tonightDate } from "@/lib/timezoneDate";
 import { formatDistance } from "@/lib/distanceFormat";
@@ -278,7 +279,10 @@ export default function PlannerDetailPanel({
   // (horizon threshold comes from the dedicated horizon selector).
   const [moonFilterEnabled, setMoonFilterEnabled] = useState(false);
   const [maxIllumination, setMaxIllumination] = useState<number>(50);
-  const [minSeparation, setMinSeparation] = useState<number>(60);
+  const moonSepDefault = useSettingsStore((s) => s.settings?.planner_moon_sep_deg ?? 0);
+  const [separationOverride, setMinSeparation] = useState<number | null>(null);
+  const minSeparation = separationOverride ?? moonSepDefault;
+  useEffect(() => setMinSeparation(null), [moonSepDefault]);
   const [moonCombine, setMoonCombine] = useState<"and" | "or">("and");
   const [skyPosOpen, setSkyPosOpen] = useState(true);
   const [bestTimeOpen, setBestTimeOpen] = useState(true);

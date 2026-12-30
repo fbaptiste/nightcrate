@@ -20,6 +20,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   fetchAdminInfo,
   fetchAdminStatus,
+  createDatabase,
   setupDatabase,
   activateDatabase,
 } from "@/api/admin";
@@ -27,6 +28,8 @@ import { setCheckAutomatically } from "@/api/updates";
 import { FileBrowser } from "@/components/fits/FileBrowser";
 import { useDeviceRole } from "@/lib/deviceRole";
 import { errorText } from "@/lib/errorText";
+import { createWorkspace, isFilledFolder } from "@/lib/createWorkspace";
+import { FilledFolderWarning } from "@/components/admin/FilledFolderWarning";
 import { joinPath } from "@/lib/paths";
 
 /** Convert a workspace name to a folder slug (e.g., "Fred's Rig" → "Freds_Rig") */
@@ -38,13 +41,14 @@ function nameToFolder(name: string): string {
   return slug || "NightCrate";
 }
 
-export function SetupWizard() {
+export function SetupWizard({ hasActive = false }: { hasActive?: boolean }) {
   const [name, setName] = useState("My NightCrate");
   const [directory, setDirectory] = useState("");
   const [browseOpen, setBrowseOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [automaticChecks, setAutomaticChecks] = useState(true);
+  const [filledFolder, setFilledFolder] = useState<string | null>(null);
   const isHost = useDeviceRole() === "host";
 
   const { data: info } = useQuery({
@@ -65,6 +69,8 @@ export function SetupWizard() {
 
   const fullPath = directory ? joinPath(directory, nameToFolder(name)) : "";
 
+  const folderFilled = fullPath !== "" && filledFolder === fullPath;
+
   const knownDbs = status?.known_databases ?? [];
   const availableDbs = knownDbs.filter((db) => db.available);
   const unavailableDbs = knownDbs.filter((db) => !db.available);
@@ -74,14 +80,15 @@ export function SetupWizard() {
   const handleSubmit = async () => {
     setSubmitting(true);
     try {
-      await setupDatabase({ path: fullPath, name });
+      await createWorkspace(hasActive, { path: fullPath, name, confirmed: folderFilled }, {
+        setupDatabase, createDatabase, activateDatabase,
+      });
       // Only the computer running NightCrate may change this.
-      if (isHost) await setCheckAutomatically(automaticChecks);
+      if (isHost && !hasKnownDbs) await setCheckAutomatically(automaticChecks);
       window.location.reload();
     } catch (err) {
-      setErrorMsg(
-        errorText(err, "Failed to create database."),
-      );
+      if (isFilledFolder(err)) setFilledFolder(fullPath);
+      else setErrorMsg(errorText(err, "Failed to create database."));
     } finally {
       setSubmitting(false);
     }
@@ -112,7 +119,7 @@ export function SetupWizard() {
         display: "flex",
         justifyContent: "center",
         alignItems: "center",
-        height: "100vh",
+        height: hasActive ? "auto" : "100vh",
         bgcolor: "background.default",
       }}
     >
@@ -241,6 +248,8 @@ export function SetupWizard() {
             </Box>
           )}
 
+          {folderFilled && <Box sx={{ mt: 2 }}><FilledFolderWarning /></Box>}
+
           <Button
             variant="contained"
             size="large"
@@ -252,7 +261,7 @@ export function SetupWizard() {
             {submitting ? (
               <CircularProgress size={22} color="inherit" />
             ) : (
-              "Create & Start"
+              folderFilled ? "Use this folder anyway" : "Create & Start"
             )}
           </Button>
         </CardContent>

@@ -210,6 +210,7 @@ export function ImageAnalyzerPage() {
   return (
     <>
       <ImageAnalyzerView
+        active={pathname === "/image-analyzer"}
         path={activePath}
         displayName={displayName}
         toolbarStart={toolbarStart}

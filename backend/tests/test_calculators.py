@@ -293,6 +293,7 @@ async def test_tonight_phoenix(client, phoenix_location_id):
         "sunrise",
         "moonrise",
         "moonset",
+        "moon_up_at_sunset",
         "moon_illumination_pct",
         "moon_phase_name",
         "astronomical_dark_hours",
@@ -308,6 +309,32 @@ async def test_tonight_phoenix(client, phoenix_location_id):
     # ~5 hours of astronomical darkness in mid-April.
     assert 2.0 < data["astronomical_dark_hours"] < 10.0
     assert 0.0 <= data["moon_illumination_pct"] <= 100.0
+
+
+@pytest.mark.anyio
+async def test_tonight_moon_times_use_the_display_timezone(client, phoenix_location_id):
+    params = {"location_id": phoenix_location_id, "date": "2026-04-18"}
+    local = (await client.get("/api/calculators/tonight", params=params)).json()
+    async with get_db() as conn:
+        await conn.execute(
+            "UPDATE location SET timezone = 'UTC', geo_timezone = 'America/Phoenix' WHERE id = ?",
+            (phoenix_location_id,),
+        )
+        await conn.commit()
+    remote = (await client.get("/api/calculators/tonight", params=params)).json()
+
+    # Phoenix is UTC-7 all year, so every time moves by the same seven hours.
+    def later(value: str) -> str:
+        hours, minutes = value.split(":")
+        return f"{(int(hours) + 7) % 24:02d}:{minutes}"
+
+    assert remote["timezone"] == "UTC"
+    for key in ("sunset", "sunrise", "moonrise", "moonset"):
+        assert remote[key] == (later(local[key]) if local[key] else None), key
+    # A young Moon: up at sunset, down before midnight, not back until morning.
+    assert local["moonset"] is not None
+    assert local["moonrise"] is None
+    assert local["moon_up_at_sunset"] is remote["moon_up_at_sunset"] is True
 
 
 @pytest.mark.anyio
@@ -623,6 +650,16 @@ async def test_temperature_f_input(client):
     data = resp.json()
     assert abs(data["celsius"] - 100.0) < 1e-6
     assert abs(data["kelvin"] - 373.15) < 1e-6
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("unit", "value"), [("K", -1), ("C", -274), ("F", -460)])
+async def test_temperature_below_absolute_zero(client, unit, value):
+    response = await client.get(
+        "/api/calculators/temperature", params={"value": value, "from": unit}
+    )
+    assert response.status_code == 422
+    assert "absolute zero" in response.json()["detail"]
 
 
 @pytest.mark.anyio

@@ -125,6 +125,7 @@ export default function AnalyzerOverlay({
       }}
     >
       <ImageAnalyzerView
+        active={open}
         path={current?.path ?? ""}
         displayName={current?.name}
         suggestedPattern={current?.suggestedPattern}

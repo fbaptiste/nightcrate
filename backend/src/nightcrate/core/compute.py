@@ -12,6 +12,7 @@ Current backends:
 
 import logging
 import os
+import threading
 from typing import Any
 
 import numpy as np
@@ -24,6 +25,16 @@ _cupy_available: bool | None = None
 # GPU preference is read once at startup to avoid async in hot paths.
 # Updated via set_gpu_enabled() when settings change.
 _gpu_enabled: bool = True
+
+# mlx crashes the process when two threads use it at once, and FastAPI runs
+# image requests on several. Hold this for the whole GPU computation, until its
+# results are plain numbers or numpy arrays.
+GPU_LOCK = threading.Lock()
+
+
+def native_array(array: np.ndarray) -> np.ndarray:
+    """Return ``array`` in this computer's byte order. mlx refuses FITS's own."""
+    return array if array.dtype.isnative else array.astype(array.dtype.newbyteorder("="))
 
 
 def _check_mlx() -> bool:

@@ -295,6 +295,12 @@ export default function LocationHorizonsSection({
             is the current default, another visible horizon will be
             promoted in its place.
           </Typography>
+          {deleteTarget?.state !== "new" && (
+            <Typography variant="body2" sx={{ mt: 1.5 }}>
+              Saving also deletes any Wishlist assignments that use this
+              horizon, with their dates and notes.
+            </Typography>
+          )}
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setDeleteTarget(null)}>Cancel</Button>

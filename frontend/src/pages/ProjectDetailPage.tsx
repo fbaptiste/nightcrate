@@ -405,15 +405,30 @@ export default function ProjectDetailPage() {
     },
   });
 
+  const [leftover, setLeftover] = useState<string | null>(null);
   const permDeleteMut = useMutation({
     mutationFn: () => permanentlyDeleteProject(projectId),
-    onSuccess: () => {
+    onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["projects"] });
       void invalidateProjectLinks(queryClient);
-      navigate("/projects");
+      if (result) setLeftover(result.leftover_path);
+      else navigate("/projects");
     },
     onError: (err) => setSnack(String(err)),
   });
+
+  if (leftover) {
+    return (
+      <Dialog open onClose={() => navigate("/projects")}>
+        <DialogTitle>Project deleted</DialogTitle>
+        <DialogContent>
+          <Typography>Some files could not be removed. They remain in this folder:</Typography>
+          <Typography sx={{ mt: 1, overflowWrap: "anywhere" }}>{leftover}</Typography>
+        </DialogContent>
+        <DialogActions><Button onClick={() => navigate("/projects")}>Close</Button></DialogActions>
+      </Dialog>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -809,8 +824,9 @@ export default function ProjectDetailPage() {
         <DialogTitle>Delete project permanently?</DialogTitle>
         <DialogContent>
           <Typography>
-            This will permanently delete "{project.name}" and all its pre-calculated images. This
-            cannot be undone.
+            This deletes "{project.name}", its sessions and notes, and its whole project folder in
+            this workspace, including any original images you keep there. Files anywhere else stay
+            on disk. This cannot be undone.
           </Typography>
         </DialogContent>
         <DialogActions>

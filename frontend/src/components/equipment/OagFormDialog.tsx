@@ -27,6 +27,7 @@ interface OagFormDialogProps {
   item: Oag | null;
   onClose: () => void;
   onSaved: () => void;
+  defaultMine?: boolean;
 }
 
 interface FormState {
@@ -72,6 +73,7 @@ export default function OagFormDialog({
   item,
   onClose,
   onSaved,
+  defaultMine = false,
 }: OagFormDialogProps) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -85,10 +87,10 @@ export default function OagFormDialog({
   useEffect(() => {
     if (open) {
       setForm(item ? oagToForm(item) : emptyForm());
-      setIsMine(item?.is_mine ?? false);
+      setIsMine(item?.is_mine ?? defaultMine);
       setErrors({});
     }
-  }, [open, item]);
+  }, [open, item, defaultMine]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));

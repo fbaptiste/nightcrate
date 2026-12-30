@@ -193,6 +193,59 @@ class TestProjectCRUD:
         assert (await client.delete(f"/api/projects/{pid}/permanent")).status_code == 204
         assert (await client.get(f"/api/projects/{pid}")).status_code == 404
 
+    async def test_permanent_delete_refused_while_folder_cannot_move(
+        self, client: AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from nightcrate.api.projects import _permanent_dir
+
+        pid = (await client.post("/api/projects", json={"name": "In use"})).json()["id"]
+        await client.post(
+            f"/api/projects/{pid}/images", json={"file_paths": [_png(tmp_path / "a.png")]}
+        )
+        folder = _permanent_dir(pid)
+        before = sorted(p.name for p in folder.rglob("*"))
+        assert before
+        real = Path.rename
+
+        def locked(self: Path, target):
+            if self == folder:
+                raise PermissionError("in use")
+            return real(self, target)
+
+        # Not an undo of the whole monkeypatch: that would also undo the fixtures that keep
+        # tests away from the user's real workspace.
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "rename", locked)
+            refused = await client.delete(f"/api/projects/{pid}/permanent")
+        assert refused.status_code == 409
+        assert "Nothing was deleted" in refused.json()["detail"]
+        assert (await client.get(f"/api/projects/{pid}")).status_code == 200
+        assert sorted(p.name for p in folder.rglob("*")) == before
+
+        assert (await client.delete(f"/api/projects/{pid}/permanent")).status_code == 204
+        assert not folder.exists()
+        assert not list(folder.parent.glob(f".deleted-{pid}-*"))
+
+    async def test_permanent_delete_leftovers_stay_out_of_a_new_project(
+        self, client: AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from nightcrate.api import projects as api
+
+        pid = (await client.post("/api/projects", json={"name": "Stuck"})).json()["id"]
+        await client.post(
+            f"/api/projects/{pid}/images", json={"file_paths": [_png(tmp_path / "a.png")]}
+        )
+
+        def fail(*_args, **_kwargs):
+            raise PermissionError("locked")
+
+        monkeypatch.setattr(api.shutil, "rmtree", fail)
+        response = await client.delete(f"/api/projects/{pid}/permanent")
+        assert response.status_code == 200
+        assert Path(response.json()["leftover_path"]).is_dir()
+        assert (await client.get(f"/api/projects/{pid}")).status_code == 404
+        assert not api._permanent_dir(pid).exists()
+
     async def test_permanent_delete_cascade_images(self, client: AsyncClient):
         from nightcrate.db.session import get_db
 

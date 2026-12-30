@@ -46,6 +46,7 @@ import {
   formatMagnitude,
   formatRa,
   formatSize,
+  objectCount,
 } from "@/lib/dsoFormatters";
 
 // Screen-reader-only text. Explicit px: in `sx`, a bare 1 means 100% and a
@@ -350,7 +351,11 @@ export default function DsoCatalogPage() {
       headerName: "Distance",
       width: 110,
       type: "number",
-      valueFormatter: (value) => formatDistance(value as number | null)?.primary ?? "",
+      valueFormatter: (value, row) => {
+        const distance = formatDistance(value as number | null)?.primary;
+        if (!distance) return "";
+        return row.distance_method === "redshift" ? `~${distance}` : distance;
+      },
     },
     {
       field: "common_name",
@@ -392,7 +397,7 @@ export default function DsoCatalogPage() {
         </Typography>
         <Typography variant="body2" color="text.secondary">
           {listQuery.data
-            ? `${listQuery.data.total.toLocaleString()} objects`
+            ? objectCount(listQuery.data.total)
             : "…"}
         </Typography>
         <Box sx={{ flex: 1 }} />

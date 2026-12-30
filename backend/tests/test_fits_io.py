@@ -3,7 +3,9 @@
 import io
 from pathlib import Path
 
+import numpy as np
 import pytest
+from astropy.io import fits
 from PIL import Image
 
 from nightcrate.services.fits_io import list_extensions, load_image_data, read_header
@@ -144,3 +146,26 @@ class TestRenderImagePng:
     def test_no_image_data_raises(self, tmp_fits_no_image: Path):
         with pytest.raises(ValueError, match="no image data"):
             load_image_data(tmp_fits_no_image)
+
+
+def test_a_compressed_file_is_not_an_incomplete_one(tmp_path):
+    import gzip
+
+    from nightcrate.services.fits_io import read_scan_header
+
+    path = tmp_path / "frame.fits"
+    fits.PrimaryHDU(np.ones((100, 100), dtype=np.uint16)).writeto(path)
+    path.write_bytes(gzip.compress(path.read_bytes()))
+    assert read_scan_header(path)[1] is False
+
+
+def test_missing_padding_is_not_an_incomplete_file(tmp_path):
+    from nightcrate.services.fits_io import read_scan_header
+
+    path = tmp_path / "frame.fits"
+    fits.PrimaryHDU(np.ones((100, 120), dtype=np.uint16)).writeto(path)
+    whole = path.read_bytes()
+    pixels_end = 2880 + 100 * 120 * 2
+    for length, incomplete in ((len(whole), False), (pixels_end, False), (pixels_end - 1, True)):
+        path.write_bytes(whole[:length])
+        assert read_scan_header(path)[1] is incomplete

@@ -12,11 +12,13 @@ function CameraForm({
   item,
   onClose,
   onSaved,
+  defaultMine,
 }: {
   open: boolean;
   item: Camera | null;
   onClose: () => void;
   onSaved: () => void;
+  defaultMine: boolean;
 }) {
   return (
     <CameraFormDialog
@@ -24,6 +26,7 @@ function CameraForm({
       camera={item}
       onClose={onClose}
       onSaved={onSaved}
+      defaultMine={defaultMine}
     />
   );
 }

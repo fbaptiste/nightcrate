@@ -128,6 +128,7 @@ export default function FieldOfViewCalc() {
 
   useEffect(() => {
     if (request === null) {
+      setResponse(null);
       setError("Enter valid positive numbers for all fields.");
       return;
     }
@@ -140,6 +141,7 @@ export default function FieldOfViewCalc() {
       })
       .catch(() => {
         if (cancelled) return;
+        setResponse(null);
         setError("Calculation failed, check inputs.");
       });
     return () => {

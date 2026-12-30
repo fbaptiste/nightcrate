@@ -217,21 +217,21 @@ def test_deadline_after_first_acceptance_not_solved(tmp_path, monkeypatch):
         expired = True
         return result
 
-    monkeypatch.setattr(verify.time, "perf_counter", clock)
-    monkeypatch.setattr(verify, "_refine", refine)
-    near = solve_hinted(
-        case.ideal_detections,
-        case.catalog,
-        hint_ra=case.truth.crval_ra,
-        hint_dec=case.truth.crval_dec,
-        pixel_scale_arcsec=2.0,
-        deadline=deadline,
-        cancel=threading.Event(),
-    )
-    assert near.status == "time_limit"
-    assert near.wcs is None
+    with monkeypatch.context() as patch:
+        patch.setattr(verify.time, "perf_counter", clock)
+        patch.setattr(verify, "_refine", refine)
+        near = solve_hinted(
+            case.ideal_detections,
+            case.catalog,
+            hint_ra=case.truth.crval_ra,
+            hint_dec=case.truth.crval_dec,
+            pixel_scale_arcsec=2.0,
+            deadline=deadline,
+            cancel=threading.Event(),
+        )
+        assert near.status == "time_limit"
+        assert near.wcs is None
 
-    monkeypatch.undo()
     case, layer_path, catalog_path = _assets(tmp_path, seed=702)
     deadline = time.perf_counter() + 10
     expired = False

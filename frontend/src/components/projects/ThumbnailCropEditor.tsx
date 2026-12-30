@@ -1,3 +1,4 @@
+import { errorText } from "@/lib/errorText";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent, RefObject } from "react";
 import Alert from "@mui/material/Alert";
@@ -416,16 +417,6 @@ function fileName(path: string, imageId: number): string {
   return path.split(/[\\/]/).pop()?.split("::").pop() ?? `Image ${imageId}`;
 }
 
-function serverErrorDetail(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  try {
-    const parsed = JSON.parse(message) as { detail?: unknown };
-    if (typeof parsed.detail === "string") return parsed.detail;
-  } catch {
-    // The request wrapper may already have returned a plain-text detail.
-  }
-  return message;
-}
 
 interface Props {
   open: boolean;
@@ -618,7 +609,7 @@ export default function ThumbnailCropEditor({
       await onApply(payload);
       onClose();
     } catch (error) {
-      dispatch({ type: "save-error", message: serverErrorDetail(error) });
+      dispatch({ type: "save-error", message: errorText(error, "Could not save the crop.") });
     } finally {
       setIsSaving(false);
     }

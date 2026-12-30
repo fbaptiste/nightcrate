@@ -28,7 +28,7 @@ import Paper from "@mui/material/Paper";
 import Select from "@mui/material/Select";
 import Snackbar from "@mui/material/Snackbar";
 import Stack from "@mui/material/Stack";
-import TextField from "@mui/material/TextField";
+import { SettingNumber } from "@/components/settings/SettingNumber";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { clearCache, fetchCacheSize } from "@/api/aberration";
@@ -271,19 +271,15 @@ export default function CachesAdminSection() {
               {weatherKB} KB (forecast, PWV, AOD across all locations)
             </Typography>
           </Box>
-          <TextField
-            type="number"
-            size="small"
+          <SettingNumber
             label="TTL (hours)"
             value={settings.weather_cache_ttl_hours}
-            onChange={(e) => {
-              const n = parseInt(e.target.value, 10);
-              if (!isNaN(n) && n >= 1 && n <= 24) {
-                update({ weather_cache_ttl_hours: n });
-              }
+            min={1}
+            max={24}
+            integer
+            onSave={(n) => {
+              if (n !== null) return update({ weather_cache_ttl_hours: n });
             }}
-            inputProps={{ min: 1, max: 24 }}
-            sx={{ width: 120 }}
           />
           <Button
             variant="outlined"

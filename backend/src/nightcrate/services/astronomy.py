@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from typing import Literal
@@ -49,6 +49,7 @@ class MoonInfo:
     moonset: str | None  # HH:MM local or None
     moonrise_utc: datetime | None  # aware UTC datetime or None
     moonset_utc: datetime | None  # aware UTC datetime or None
+    up_at_start: bool = False  # above the horizon at sunset
 
 
 @dataclass(frozen=True)
@@ -421,53 +422,29 @@ def _phase_name_from_delta_lon(delta_lon: float) -> str:
     return "Waning Crescent"
 
 
+def _local_hhmm(moment: datetime | None, tz: ZoneInfo) -> str | None:
+    return moment.astimezone(tz).strftime("%H:%M") if moment else None
+
+
 def _moon_rise_set(
-    night_date: date,
+    start_utc: datetime,
+    end_utc: datetime,
     location: EarthLocation,
-    tz: ZoneInfo,
-) -> tuple[str | None, str | None, datetime | None, datetime | None]:
-    """Find the moonrise + moonset most relevant to ``night_date``'s night.
+) -> tuple[datetime | None, datetime | None, bool]:
+    """Find the moonrise and moonset between two times, normally sunset and sunrise.
 
-    Searches a **48h** window starting at local midnight of ``night_date``
-    — wider than the sun's noon-to-noon window — because the lunar
-    period is ~24h50m and a moon that rose just before noon won't rise
-    again until after tomorrow's noon, which would slip outside a 24h
-    search and leave moonrise as ``None``. The 48h window also captures
-    rises that happened during the morning's daytime so the user sees
-    the actual time the moon came up, even though that's not "tonight"
-    in a strict sense.
-
-    Returns the first rise and the first set that follows it. If the
-    moon never rises above the horizon in the window (polar winter for
-    high latitudes), both fields are ``None``.
+    An event that doesn't happen in that span is ``None``: times from the day
+    before or after would read as if they were part of the night. Also returns
+    whether the Moon is up at the start, so a missing time can be explained.
     """
-    start_local = datetime(night_date.year, night_date.month, night_date.day, 0, 0, 0, tzinfo=tz)
-    end_local = start_local + timedelta(hours=48)
-    start_utc = start_local.astimezone(UTC)
-    end_utc = end_local.astimezone(UTC)
-
-    # Samples are one minute apart over 48h, with exact values at every 10th
-    # sample (about 10 minutes) and a cubic spline between.
-    n_samples = 48 * 60 + 1
-    times = _make_time_grid(start_utc, end_utc, n_samples)
+    minutes = max(1, round((end_utc - start_utc).total_seconds() / 60))
+    times = _make_time_grid(start_utc, end_utc, minutes + 1)
     moon_alts = _spline_altitudes(_moon_altitudes, times, location)
-
-    rise_dt = _find_crossing(times, moon_alts, _HORIZON, direction="up")
-
-    # Start the set search strictly after the rise so a lingering "already
-    # up" window in the first hour doesn't cause us to emit the previous
-    # cycle's set as tonight's. When the moon never rises in the window,
-    # fall back to scanning from the start so a set-without-rise case
-    # (section opened with moon already up) still reports the set.
-    if rise_dt is not None:
-        set_dt = _find_crossing_after(times, moon_alts, _HORIZON, direction="down", after=rise_dt)
-    else:
-        set_dt = _find_crossing(times, moon_alts, _HORIZON, direction="down")
-
-    rise_str = rise_dt.astimezone(tz).strftime("%H:%M") if rise_dt else None
-    set_str = set_dt.astimezone(tz).strftime("%H:%M") if set_dt else None
-
-    return rise_str, set_str, rise_dt, set_dt
+    return (
+        _find_crossing(times, moon_alts, _HORIZON, direction="up"),
+        _find_crossing(times, moon_alts, _HORIZON, direction="down"),
+        bool(moon_alts[0] > _HORIZON),
+    )
 
 
 def _classify_darkness(sun_alt: float) -> str:
@@ -685,19 +662,21 @@ def compute_night_summary(
 
     moon_info = _moon_phase_info(midnight_time, location)
 
-    # Moon rise/set relevant to this night. Uses its own 48h search
-    # window internally — the 24h sun grid above is too narrow given
-    # the lunar period, and we want to capture rises that happened in
-    # the daytime before tonight's astro-dark window.
-    moonrise_str, moonset_str, moonrise_utc, moonset_utc = _moon_rise_set(night_date, location, tz)
-    moon_info = MoonInfo(
-        illumination_pct=moon_info.illumination_pct,
-        elongation_deg=moon_info.elongation_deg,
-        phase_name=moon_info.phase_name,
-        moonrise=moonrise_str,
-        moonset=moonset_str,
+    # Without both a sunset and a sunrise (polar day or night), the whole
+    # noon-to-noon day stands in for the night.
+    has_night = sunset is not None and sunrise is not None and sunset < sunrise
+    moonrise_utc, moonset_utc, up_at_start = _moon_rise_set(
+        sunset if has_night else noon_utc,
+        sunrise if has_night else noon_next_utc,
+        location,
+    )
+    moon_info = replace(
+        moon_info,
+        moonrise=_local_hhmm(moonrise_utc, tz),
+        moonset=_local_hhmm(moonset_utc, tz),
         moonrise_utc=moonrise_utc,
         moonset_utc=moonset_utc,
+        up_at_start=up_at_start,
     )
 
     # Moonless dark hours, from the same runs the Home page draws

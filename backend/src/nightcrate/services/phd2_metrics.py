@@ -66,7 +66,7 @@ class SectionMetrics(BaseModel):
     oscillation_dec: float | None
     # Scatter-ellipse elongation: ``|lx − ly| / (lx + ly)`` over the
     # rotated mount-axis frame (raraw/decraw, centred on per-axis
-    # means; rotation ``θ = atan2(cov_xy, var_x)``). Range [0, 1]:
+    # means; principal axes). Range [0, 1]:
     # 0 = circular, 1 = degenerate line (or near-zero dispersion).
     # ``None`` when fewer than two samples have both axes populated.
     elongation: float | None
@@ -397,8 +397,7 @@ def _elongation(stats_samples: list[GuidingSample]) -> float | None:
 
     Computes ``|lx − ly| / (lx + ly)`` where ``lx`` and ``ly`` are the
     sigmas along the principal axes of the (raraw, decraw) dispersion,
-    after rotation by ``θ = atan2(cov_xy, var_x)`` (close to but not
-    exactly the textbook PCA form).
+    after rotation to the principal axes of the covariance matrix.
 
     Range ``[0, 1]``: 0 = circular dispersion, 1 = a degenerate line
     (or near-zero dispersion — defensive 1.0).
@@ -428,7 +427,7 @@ def _elongation(stats_samples: list[GuidingSample]) -> float | None:
     vxx /= n
     vyy /= n
     vxy /= n
-    theta = math.atan2(vxy, vxx)
+    theta = 0.5 * math.atan2(2 * vxy, vxx - vyy)
     cost = math.cos(theta)
     sint = math.sin(theta)
     rot_vx = 0.0

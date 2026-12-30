@@ -117,8 +117,10 @@ export interface TonightResponse {
   nautical_twilight_start: string | null;
   civil_twilight_start: string | null;
   sunrise: string | null;
+  /** Between sunset and the next sunrise; null when it doesn't happen then. */
   moonrise: string | null;
   moonset: string | null;
+  moon_up_at_sunset: boolean;
   moon_illumination_pct: number;
   moon_phase_name: string;
   /** Deepest darkness the sun actually reaches — NOT always astronomical.

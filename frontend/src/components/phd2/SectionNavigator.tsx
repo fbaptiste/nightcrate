@@ -1,3 +1,4 @@
+import { errorCount } from "@/lib/projectDisplay";
 /**
  * Section navigator — left-column list of sections in a parsed log.
  *
@@ -81,7 +82,7 @@ function formatSummary(sw: SectionWithMetrics): string {
   if (s.kind === "guiding") {
     const frames = sw.metrics.frame_count_total;
     const errs = sw.metrics.frame_count_error;
-    return errs > 0 ? `${frames} frames · ${errs} errors` : `${frames} frames`;
+    return errs > 0 ? `${frames} frames · ${errorCount(errs)}` : `${frames} frames`;
   }
   const west = s.calibration_phases.find((p) => p.direction === "West");
   const north = s.calibration_phases.find((p) => p.direction === "North");

@@ -60,7 +60,8 @@ import TypeFilter from "@/components/dso/TypeFilter";
 import PlannerTargetCard from "@/components/planner/PlannerTargetCard";
 import PlannerDetailPanel from "@/components/planner/PlannerDetailPanel";
 import WishlistTab from "@/components/planner/WishlistTab";
-import { useFavoriteIds, useAddFavorite, useRemoveFavorite } from "@/api/wishlist";
+import { useRemoveFromWishlist } from "@/components/planner/useRemoveFromWishlist";
+import { useFavoriteIds, useAddFavorite } from "@/api/wishlist";
 import {
   invalidateProjectLinks,
   useProjectTargetLinks,
@@ -157,10 +158,10 @@ export default function PlannerPage() {
 
   const { data: favoriteIds } = useFavoriteIds();
   const addFavorite = useAddFavorite();
-  const removeFav = useRemoveFavorite();
+  const { requestRemove, confirmDialog } = useRemoveFromWishlist();
   const handleToggleFavorite = (dsoId: number) => {
     if (favoriteIds?.has(dsoId)) {
-      removeFav.mutate(dsoId);
+      requestRemove(dsoId);
     } else {
       addFavorite.mutate(dsoId);
     }
@@ -1114,6 +1115,7 @@ export default function PlannerPage() {
         onToggleFavorite={handleToggleFavorite}
         onClose={() => setDetailId(null)}
       />
+      {confirmDialog}
     </Box>
   );
 }

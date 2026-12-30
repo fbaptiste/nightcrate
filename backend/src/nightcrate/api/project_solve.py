@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import shutil
 from pathlib import Path
 
@@ -33,6 +32,7 @@ from nightcrate.services import fits_io, solve_operations
 from nightcrate.services.dso_type_groups import group_for_raw_type
 from nightcrate.services.image_annotation_models import WcsParams
 from nightcrate.services.image_annotations import compute_fov, project_dsos
+from nightcrate.services.main_target import pick_main_target
 from nightcrate.services.path_resolver import resolve_path
 from nightcrate.services.plate_solve import run_solve, validate_astap_path
 from nightcrate.services.plate_solve_models import AstapLaunchError, ImageReadError
@@ -429,18 +429,10 @@ async def _create_solve_claimed(
         dso_rows = await query_dsos_in_cone(center_ra, center_dec, diag_radius)
         annotated = project_dsos(wcs, dso_rows)
 
-        # Best-guess main: nearest the frame centre, tie-break largest object.
-        best_id: int | None = None
-        if annotated:
-            cx, cy = result.image_width / 2, result.image_height / 2
-            best = min(
-                annotated,
-                key=lambda a: (
-                    math.hypot(a.pixel_x - cx, a.pixel_y - cy),
-                    -(a.maj_axis_arcmin or 0.0),
-                ),
-            )
-            best_id = best.id
+        best = pick_main_target(
+            annotated, result.image_width, result.image_height, result.pixel_scale_arcsec
+        )
+        best_id = best.id if best else None
 
         solve_dir = _solve_dir(project_id)
         staging = _staging_dir(project_id, operation.operation_id)
@@ -551,9 +543,12 @@ async def _create_solve_claimed(
                         (solve_id, item.id, 1 if item.id == best_id else 0),
                     )
                 if best_id is not None:
+                    # Only a project without main targets gets a guess. A new solve
+                    # must not add to the ones already chosen.
                     await conn.execute(
-                        "INSERT OR IGNORE INTO project_target (project_id, dso_id) VALUES (?, ?)",
-                        (project_id, best_id),
+                        "INSERT INTO project_target (project_id, dso_id) SELECT ?, ? "
+                        "WHERE NOT EXISTS (SELECT 1 FROM project_target WHERE project_id = ?)",
+                        (project_id, best_id, project_id),
                     )
 
                 new_generation = solve_dir / str(solve_id)

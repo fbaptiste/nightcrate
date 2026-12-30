@@ -5,10 +5,13 @@ from pathlib import Path
 from typing import BinaryIO
 
 import numpy as np
+from defusedxml.common import DefusedXmlException
+from defusedxml.ElementTree import ParseError
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 
 from nightcrate.db.session import get_db
+from nightcrate.services import image_preview
 from nightcrate.services.aberration import (
     AnalysisResult,
     DetectionSettings,
@@ -61,20 +64,49 @@ def _load_mono_data(
     return mono.astype(np.float64), block_size, (image.height, image.width)
 
 
+SourceSignature = tuple[int, int, str | None]
+
+
+def _source_signature(file_path: str) -> SourceSignature | None:
+    """Stat the container for archives and the actual pixel file for projects."""
+    base, _, entry = file_path.rpartition("::")
+    path = Path(base or file_path)
+    try:
+        if base and path.is_dir():
+            identity = image_preview.project_identity(path, int(entry))
+            return identity.backing_size, identity.backing_mtime_ns, json.dumps(identity)
+        stat = path.stat()
+    except OSError, ValueError, ParseError, DefusedXmlException, image_preview.PreviewError:
+        # Let the normal loader report the error or use an older offline row.
+        return None
+    return stat.st_size, stat.st_mtime_ns, None
+
+
 async def _get_cached_analysis(
-    file_path: str, hdu: int, settings_json: str
+    file_path: str,
+    hdu: int,
+    settings_json: str,
+    signature: SourceSignature | None,
+    *,
+    any_version: bool = False,
 ) -> AnalysisResult | None:
-    """Load a cached analysis from the database, or return None if not found."""
+    """Load a cached analysis from the database, or return None if not found.
+
+    ``any_version`` skips the file version check, for a source that is offline.
+    """
     async with get_db() as conn:
         cursor = await conn.execute(
             """SELECT id, image_width, image_height, star_count,
-                      median_fwhm, median_hfr, median_eccentricity, settings_json
+                      median_fwhm, median_hfr, median_eccentricity, settings_json,
+                      source_size, source_mtime_ns, project_identity
                FROM aberration_analysis
                WHERE file_path = ? AND hdu = ? AND settings_json = ?""",
             (file_path, hdu, settings_json),
         )
         row = await cursor.fetchone()
         if row is None:
+            return None
+        if not any_version and tuple(row[8:]) != (signature or (None, None, None)):
             return None
 
         analysis_id = row[0]
@@ -122,15 +154,20 @@ async def _get_cached_analysis(
 
 
 async def _save_analysis(
-    file_path: str, hdu: int, settings_json: str, result: AnalysisResult
+    file_path: str,
+    hdu: int,
+    settings_json: str,
+    result: AnalysisResult,
+    signature: SourceSignature,
 ) -> None:
     """Persist an analysis result to the database."""
     async with get_db() as conn:
         await conn.execute(
             """INSERT OR REPLACE INTO aberration_analysis
                (file_path, hdu, settings_json, image_width, image_height,
-                star_count, median_fwhm, median_hfr, median_eccentricity)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                star_count, median_fwhm, median_hfr, median_eccentricity,
+                source_size, source_mtime_ns, project_identity)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 file_path,
                 hdu,
@@ -141,6 +178,7 @@ async def _save_analysis(
                 result.median_fwhm,
                 result.median_hfr,
                 result.median_eccentricity,
+                *signature,
             ),
         )
         # Retrieve the inserted/replaced id
@@ -190,30 +228,27 @@ async def _run_analysis(file_path: str, hdu: int, settings: DetectionSettings) -
     """Run analysis with caching. Returns cached result if available."""
     settings_json = _settings_key(settings)
 
-    cached = await _get_cached_analysis(file_path, hdu, settings_json)
-    if cached is not None:
-        return cached
+    signature = _source_signature(file_path)
+    if signature is not None:
+        cached = await _get_cached_analysis(file_path, hdu, settings_json, signature)
+        if cached is not None:
+            return cached
 
-    legacy_settings_json = _legacy_settings_key(settings)
     try:
         source, ft, index = _validate_and_resolve(file_path)
-    except Exception:
-        cached = await _get_cached_analysis(file_path, hdu, legacy_settings_json)
-        if cached is not None:
-            return cached
-        raise
-
-    try:
         mono, block_size, original_shape = _load_mono_data(source, ft, hdu, index)
-    except HTTPException:
-        cached = await _get_cached_analysis(file_path, hdu, legacy_settings_json)
-        if cached is not None:
-            return cached
-        raise
     except Exception as exc:
-        cached = await _get_cached_analysis(file_path, hdu, legacy_settings_json)
-        if cached is not None:
-            return cached
+        for key in (settings_json, _legacy_settings_key(settings)):
+            # With the file offline its version can't be compared, so the saved
+            # result still stands. A file that is there but unreadable may be a
+            # replacement: only results saved before versions were recorded apply.
+            cached = await _get_cached_analysis(
+                file_path, hdu, key, None, any_version=signature is None
+            )
+            if cached is not None:
+                return cached
+        if isinstance(exc, HTTPException):
+            raise
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     try:
@@ -226,7 +261,9 @@ async def _run_analysis(file_path: str, hdu: int, settings: DetectionSettings) -
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Star detection failed: {exc}") from exc
 
-    await _save_analysis(file_path, hdu, settings_json, result)
+    # Don't label pixels with a newer file's metadata if it changed during analysis.
+    if signature is not None and _source_signature(file_path) == signature:
+        await _save_analysis(file_path, hdu, settings_json, result, signature)
     return result
 
 

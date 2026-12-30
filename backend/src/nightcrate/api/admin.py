@@ -59,6 +59,8 @@ _DATABASE_CHANGE_LOCK = asyncio.Lock()
 class CreateDatabaseRequest(BaseModel):
     path: str
     name: str
+    # A folder that already holds files needs an explicit yes.
+    confirmed: bool = False
 
 
 class ActivateDatabaseRequest(BaseModel):
@@ -303,6 +305,21 @@ async def admin_status() -> dict:
     }
 
 
+# Files the operating system leaves in a folder the user would call empty.
+_FOLDER_CLUTTER = {".ds_store", ".localized", "thumbs.db", "desktop.ini"}
+
+
+def _confirm_filled_folder(folder: Path, confirmed: bool) -> None:
+    """Deleting a workspace deletes its whole folder, so ask before sharing one."""
+    if confirmed or not folder.is_dir():
+        return
+    if any(
+        item.name.lower() not in _FOLDER_CLUTTER or item.is_symlink() or not item.is_file()
+        for item in folder.iterdir()
+    ):
+        raise HTTPException(status_code=409, detail={"code": "folder_not_empty"})
+
+
 @router.post("/database/create", dependencies=[Depends(admit_work)])
 async def create_database(req: CreateDatabaseRequest) -> dict:
     """Create a new workspace folder with a database inside it."""
@@ -315,6 +332,7 @@ async def create_database(req: CreateDatabaseRequest) -> dict:
 
         if db_path.exists():
             raise HTTPException(status_code=400, detail=f"Workspace already exists: {req.path}")
+        _confirm_filled_folder(ws, req.confirmed)
 
         ws.mkdir(parents=True, exist_ok=True)
         try:
@@ -435,6 +453,7 @@ async def setup_database(req: CreateDatabaseRequest) -> dict:
 
         if db_path.exists():
             raise HTTPException(status_code=400, detail=f"Workspace already exists: {req.path}")
+        _confirm_filled_folder(ws, req.confirmed)
 
         ws.mkdir(parents=True, exist_ok=True)
         try:
@@ -833,7 +852,10 @@ async def reload_catalogs(force: bool = Query(True)) -> dict:
         action.progress(catalog_progress.ProgressUpdate("reloading", "Reloading cached catalogs…"))
         summary = _run_loader(force=force)
         action.complete(
-            summary, {result.source_id for result in summary.results}, "Cached catalogs"
+            summary,
+            {result.source_id for result in summary.results},
+            "Cached catalogs",
+            allow_skipped=True,
         )
         return _summary_to_dict(summary)
 
@@ -860,7 +882,7 @@ async def remote_catalog_version() -> dict:
         "latest_published_at": release.published_at,
         "release_url": release.release_url,
         "installed_version": installed,
-        "has_update": installed is None or installed != release.tag_name,
+        "has_update": installed is not None and installed != release.tag_name,
     }
 
 
@@ -1203,7 +1225,7 @@ async def mgc50_remote_version() -> dict:
         # There's no "update available" semantic here — GitHub raw URLs don't
         # carry tag metadata for this repo. The user re-fetches when they
         # feel like it.
-        "has_update": installed.get("fetched_at") is None,
+        "has_update": False,
     }
 
 
@@ -1272,7 +1294,7 @@ async def wikidata_remote_version() -> dict:
         # No remote-version semantic; always offer a refetch.
         "can_check_remote": False,
         "has_update": (
-            installed.get("fetched_at") is None or installed_query_version != QUERY_VERSION
+            installed.get("fetched_at") is not None and installed_query_version != QUERY_VERSION
         ),
     }
 

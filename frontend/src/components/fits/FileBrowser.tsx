@@ -1,3 +1,4 @@
+import { isAppBundle } from "@/lib/appBundle";
 import { useEffect, useRef, useState } from "react";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
@@ -62,6 +63,7 @@ interface Props {
    * non-selectable context. Archives / PixInsight projects can't be chosen.
    */
   directoryMode?: boolean;
+  selectAppBundle?: boolean;
   /**
    * Open at this folder instead of the last one browsed. Browsing from here
    * doesn't change the folder the other browsers remember.
@@ -91,6 +93,7 @@ export function FileBrowser({
   title = "Open Image File",
   emptyMessage = "No directories or image files here",
   directoryMode = false,
+  selectAppBundle = false,
   startPath,
   plainFolders = false,
   allowNewFolder = false,
@@ -510,7 +513,21 @@ export function FileBrowser({
               {result.dirs.map((dir) => (
                 <ListItemButton
                   key={dir.path}
-                  onClick={() => navigateTo(dir.path)}
+                  selected={selectedFile === dir.path}
+                  onClick={() => {
+                    if (selectAppBundle && isAppBundle(dir.name)) {
+                      setSelectedFile(dir.path);
+                      setSelectedDisplayName(null);
+                    } else {
+                      navigateTo(dir.path);
+                    }
+                  }}
+                  onDoubleClick={() => {
+                    if (selectAppBundle && isAppBundle(dir.name)) {
+                      onSelect(dir.path);
+                      onClose();
+                    }
+                  }}
                   onContextMenu={(e) => handleFolderContextMenu(e, dir.name, dir.path)}
                 >
                   <ListItemIcon sx={{ minWidth: 36 }}>
