@@ -86,6 +86,10 @@ shorter README, and "a wikiset of pages in the github project".
   fixes found eight more edge cases, one of them already fixed; all have
   tests or a browser check. Full suite afterwards: 5,036 passed, 5 skipped.
   (Claude)
+- [x] The first Windows check on PR #37 failed one test: Windows refused the
+  final file swap of a FITS header edit. Nothing in NightCrate or the test had
+  the file open, so another program, such as a virus scanner, is the likely
+  cause. The swap is now retried for about two seconds. (Claude)
 - [ ] Merge this branch, run `release.yml` again, and Fred tries the draft's
   installers before it is published.
 

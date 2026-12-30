@@ -46,7 +46,9 @@ Shared architecture, checks, and privacy rules live in [CLAUDE.md](../CLAUDE.md)
   for a compressed image to avoid recompressing quantized pixels. Preserve the
   file mode and replace the target only if its identity, size and modification
   time still match. Refuse a write-protected file first, because replacing one
-  needs only folder access.
+  needs only folder access. On Windows, retry a refused replacement for about
+  two seconds, checking the target again each time: virus scanners and
+  indexers can hold a new file open briefly.
 - **A FITS card holds 80 characters.** A long comment is cut and the last
   digits of a decimal are rounded; accept only those two losses and refuse any
   other. Restore a missing final padding on the copy (spaces for a text table,

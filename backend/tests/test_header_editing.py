@@ -653,3 +653,50 @@ def test_keyword_too_long_for_its_value_is_a_readable_error(editable_fits: Path)
     with pytest.raises(ValueError, match="too long"):
         fits_io.update_header(path, 0, [{"op": "update", "key": "A" * 66, "value": "NN"}])
     assert path.read_bytes() == before
+
+
+def _block_swaps(monkeypatch: pytest.MonkeyPatch, count: int, winerror: int | None, during=None):
+    """Make the first ``count`` replacements fail as Windows does."""
+    replace, calls, sleeps = os.replace, [], []
+
+    def blocked(source, target):
+        calls.append(target)
+        if len(calls) <= count:
+            if during:
+                during()
+            error = PermissionError(errno.EACCES, "Access is denied")
+            if winerror:
+                error.winerror = winerror
+            raise error
+        replace(source, target)
+
+    monkeypatch.setattr(fits_io.os, "replace", blocked)
+    monkeypatch.setattr(fits_io.time, "sleep", sleeps.append)
+    return calls, sleeps
+
+
+@pytest.mark.parametrize("winerror", [5, 32])
+def test_briefly_locked_file_is_retried(editable_fits: Path, monkeypatch, winerror: int):
+    calls, sleeps = _block_swaps(monkeypatch, 2, winerror)
+    fits_io.update_header(editable_fits, 0, [{"op": "delete", "key": "GAIN"}])
+    assert (len(calls), sleeps) == (3, [0.05, 0.1])
+    assert "GAIN" not in fits.getheader(editable_fits)
+
+
+@pytest.mark.parametrize(("winerror", "attempts"), [(5, 6), (None, 1)])
+def test_locked_file_is_left_alone(editable_fits: Path, monkeypatch, winerror, attempts: int):
+    before = editable_fits.read_bytes()
+    calls, _ = _block_swaps(monkeypatch, 99, winerror)
+    with pytest.raises(PermissionError):
+        fits_io.update_header(editable_fits, 0, [{"op": "delete", "key": "GAIN"}])
+    assert len(calls) == attempts
+    assert editable_fits.read_bytes() == before
+    assert list(editable_fits.parent.iterdir()) == [editable_fits]
+
+
+def test_change_while_waiting_to_retry_is_preserved(editable_fits: Path, monkeypatch):
+    changed = editable_fits.read_bytes() + b"external change"
+    _block_swaps(monkeypatch, 1, 32, during=lambda: editable_fits.write_bytes(changed))
+    with pytest.raises(ValueError, match="changed during editing"):
+        fits_io.update_header(editable_fits, 0, [{"op": "delete", "key": "GAIN"}])
+    assert editable_fits.read_bytes() == changed

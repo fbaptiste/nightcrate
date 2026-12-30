@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 import warnings
 from pathlib import Path
 from threading import Lock
@@ -149,6 +150,8 @@ def _coerce_value(raw: str, existing=None):
 
 
 _replace_lock = Lock()
+_WINDOWS_FILE_IN_USE = {5, 32}  # access denied, sharing violation
+_SWAP_RETRY_DELAYS = (0.05, 0.1, 0.25, 0.5, 1.0)
 
 
 def update_header(
@@ -186,16 +189,34 @@ def update_header(
             os.fsync(saved.fileno())
         cards = _verify_copy(path, staged, hdu, expected)
         staged.chmod(stat.S_IMODE(original.st_mode))
-        with _replace_lock:
-            current = path.stat()
-            if (
-                not os.path.samestat(original, current)
-                or current.st_size != original.st_size
-                or current.st_mtime_ns != original.st_mtime_ns
-            ):
-                raise ValueError("The FITS file changed during editing. Reload it and try again.")
-            os.replace(staged, path)
+        _swap_in(staged, path, original)
         return cards
+
+
+def _swap_in(staged: Path, path: Path, original: os.stat_result) -> None:
+    """Replace the original if it is still the file that was edited.
+
+    On Windows a virus scanner or indexer can hold a new file open for a
+    moment, which blocks the replacement, so try again for about two seconds.
+    """
+    for delay in (*_SWAP_RETRY_DELAYS, None):
+        try:
+            with _replace_lock:
+                current = path.stat()
+                if (
+                    not os.path.samestat(original, current)
+                    or current.st_size != original.st_size
+                    or current.st_mtime_ns != original.st_mtime_ns
+                ):
+                    raise ValueError(
+                        "The FITS file changed during editing. Reload it and try again."
+                    )
+                os.replace(staged, path)
+            return
+        except PermissionError as exc:
+            if delay is None or getattr(exc, "winerror", None) not in _WINDOWS_FILE_IN_USE:
+                raise
+        time.sleep(delay)
 
 
 def _edit_copy(path: Path, hdu: int, operations: list[dict]) -> dict:
