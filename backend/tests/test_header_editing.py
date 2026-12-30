@@ -131,7 +131,7 @@ async def test_read_only_folder(client: AsyncClient, editable_fits: Path):
     finally:
         folder.chmod(mode)
     assert response.status_code == 403
-    assert "folder write permissions" in response.json()["detail"]
+    assert "read-only" in response.json()["detail"]
     assert editable_fits.read_bytes() == before
     assert list(folder.iterdir()) == [editable_fits]
 
@@ -522,3 +522,134 @@ class TestBatchOperations:
             val = hdul[0].header["AIRMASS"]
             assert isinstance(val, float)
             assert val == 1.23
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="Requires POSIX permissions")
+async def test_write_protected_file_is_left_alone(client: AsyncClient, editable_fits: Path):
+    before = editable_fits.read_bytes()
+    editable_fits.chmod(0o444)
+    response = await client.patch(
+        "/api/images/header",
+        json={"path": str(editable_fits), "operations": [{"op": "delete", "key": "GAIN"}]},
+    )
+    assert response.status_code == 403
+    assert "read-only" in response.json()["detail"]
+    assert editable_fits.read_bytes() == before
+    assert list(editable_fits.parent.iterdir()) == [editable_fits]
+
+
+def test_long_value_keeps_as_much_comment_as_fits(editable_fits: Path):
+    comment = "Name of the object as entered in the sequencer"
+    fits.setval(editable_fits, "OBJECT", value="M 31", comment=comment)
+    value = "NGC 7000 North America Nebula mosaic"
+    fits_io.update_header(editable_fits, 0, [{"op": "update", "key": "OBJECT", "value": value}])
+    header = fits.getheader(editable_fits)
+    assert header["OBJECT"] == value
+    assert header.comments["OBJECT"]
+    assert comment.startswith(header.comments["OBJECT"])
+
+
+def test_long_number_is_stored_as_the_card_can_hold_it(editable_fits: Path):
+    operation = {"op": "add", "key": "RA", "value": "-0.012345678901234567"}
+    fits_io.update_header(editable_fits, 0, [operation])
+    assert fits.getheader(editable_fits)["RA"] == pytest.approx(-0.012345678901234567, abs=1e-15)
+
+
+@pytest.mark.parametrize("extra_cards", [0, 60])
+def test_file_without_final_padding_can_be_edited(editable_fits: Path, extra_cards: int):
+    pixels = fits.getdata(editable_fits)
+    with fits.open(editable_fits) as hdul:
+        end = hdul[0].fileinfo()["datLoc"] + hdul[0].size
+    editable_fits.write_bytes(editable_fits.read_bytes()[:end])
+    operations = [{"op": "update", "key": "OBJECT", "value": "M43"}]
+    operations += [{"op": "add", "key": f"KEY{n}", "value": str(n)} for n in range(extra_cards)]
+    fits_io.update_header(editable_fits, 0, operations)
+    assert fits.getheader(editable_fits)["OBJECT"] == "M43"
+    np.testing.assert_array_equal(fits.getdata(editable_fits), pixels)
+
+
+def test_file_missing_pixels_is_not_edited(editable_fits: Path):
+    with fits.open(editable_fits) as hdul:
+        end = hdul[0].fileinfo()["datLoc"] + hdul[0].size
+    editable_fits.write_bytes(editable_fits.read_bytes()[: end - 2])
+    before = editable_fits.read_bytes()
+    with pytest.raises(ValueError, match="incomplete"):
+        fits_io.update_header(editable_fits, 0, [{"op": "update", "key": "OBJECT", "value": "M43"}])
+    assert editable_fits.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("BIGNUM", "1" * 71),
+        ("A" * 55, "12345678901234567890"),
+        ("LABEL", "A" * 70 + "&"),
+        ("A" * 55, "1.0000000000001"),
+    ],
+)
+def test_value_that_would_be_cut_is_refused(editable_fits: Path, key: str, value: str):
+    before = editable_fits.read_bytes()
+    with pytest.raises(ValueError, match="too long to store"):
+        fits_io.update_header(editable_fits, 0, [{"op": "add", "key": key, "value": value}])
+    assert editable_fits.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("TFORM1", "E"),
+        ("HIERARCH TFORM1", "E"),
+        ("tform1 ", "E"),
+        ("PCOUNT", "100"),
+        ("TFIELDS", "0"),
+        ("TZERO1", "5"),
+    ],
+)
+def test_table_layout_is_protected(tmp_path: Path, key: str, value: str):
+    path = tmp_path / "table.fits"
+    column = fits.Column(name="N", format="J", array=np.array([1, 2], dtype=np.int32))
+    fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU.from_columns([column])]).writeto(path)
+    before = path.read_bytes()
+    op = "add" if key == "TZERO1" else "update"
+    with pytest.raises(ValueError, match="structural keyword"):
+        fits_io.update_header(path, 1, [{"op": op, "key": key, "value": value}])
+    assert path.read_bytes() == before
+
+
+def test_text_table_is_padded_with_spaces(tmp_path: Path):
+    path = tmp_path / "text.fits"
+    column = fits.Column(name="N", format="A5", array=np.array(["one", "two"]))
+    table = fits.TableHDU.from_columns([column])
+    fits.HDUList([fits.PrimaryHDU(), table]).writeto(path)
+    with fits.open(path) as hdul:
+        end = hdul[1].fileinfo()["datLoc"] + hdul[1].size
+    rows = path.read_bytes()[end - table.size : end]
+    path.write_bytes(path.read_bytes()[:end])
+    fits_io.update_header(path, 1, [{"op": "add", "key": "NOTE", "value": "x"}])
+    data = path.read_bytes()
+    assert len(data) % 2880 == 0
+    assert data.endswith(rows + b" " * (2880 - len(rows)))
+
+
+@pytest.mark.parametrize("extra_cards", [0, 60])
+def test_file_with_stray_bytes_at_the_end_can_be_edited(editable_fits: Path, extra_cards: int):
+    pixels = fits.getdata(editable_fits)
+    with editable_fits.open("ab") as stream:
+        stream.write(b"abc")
+    operations = [{"op": "update", "key": "OBJECT", "value": "M43"}]
+    operations += [{"op": "add", "key": f"KEY{n}", "value": str(n)} for n in range(extra_cards)]
+    fits_io.update_header(editable_fits, 0, operations)
+    assert fits.getheader(editable_fits)["OBJECT"] == "M43"
+    np.testing.assert_array_equal(fits.getdata(editable_fits), pixels)
+
+
+def test_keyword_too_long_for_its_value_is_a_readable_error(editable_fits: Path):
+    with fits.open(editable_fits) as hdul:
+        header = hdul[0].header
+        header.append(fits.Card.fromstring(f"HIERARCH {'A' * 66}= 'M'"))
+        hdul.writeto(editable_fits.with_name("long.fits"))
+    path = editable_fits.with_name("long.fits")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="too long"):
+        fits_io.update_header(path, 0, [{"op": "update", "key": "A" * 66, "value": "NN"}])
+    assert path.read_bytes() == before

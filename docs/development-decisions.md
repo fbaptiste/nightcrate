@@ -33,7 +33,10 @@ Shared architecture, checks, and privacy rules live in [CLAUDE.md](../CLAUDE.md)
   path, mtime, and entry; histogram sampling is about 2M pixels; PNG compression
   level 1 favors local rendering speed.
 - Only ordinary FITS files support header editing. Protect `SIMPLE`, `BITPIX`,
-  `NAXIS*`, `EXTEND`, `BZERO`, `BSCALE`, `COMMENT`, `HISTORY`, and `END`.
+  `NAXIS*`, `EXTEND`, `BZERO`, `BSCALE`, `COMMENT`, `HISTORY`, `END` and the
+  keywords that say how to read table data (`TFORMn`, `PCOUNT` and similar).
+  Normalize the keyword before checking it: Astropy reads `HIERARCH TFORM1`
+  as `TFORM1`.
 - **Save a FITS header atomically.** Astropy flushes on close even when an edit
   fails. Resolve the target behind a symlink and edit a copy in a hidden
   temporary directory beside it. This keeps Astropy's resize files out of
@@ -42,7 +45,12 @@ Shared architecture, checks, and privacy rules live in [CLAUDE.md](../CLAUDE.md)
   blocks, including compressed tiles. Edit the underlying binary table header
   for a compressed image to avoid recompressing quantized pixels. Preserve the
   file mode and replace the target only if its identity, size and modification
-  time still match.
+  time still match. Refuse a write-protected file first, because replacing one
+  needs only folder access.
+- **A FITS card holds 80 characters.** A long comment is cut and the last
+  digits of a decimal are rounded; accept only those two losses and refuse any
+  other. Restore a missing final padding on the copy (spaces for a text table,
+  zero bytes otherwise), but leave stray bytes after the last block alone.
 - **Description-only edits preserve the FITS value and type.** Omit the value
   or send the unchanged display text. For Boolean updates accept `True`, `T`,
   `1`, `Yes`, `False`, `F`, `0` and `No` without regard to case. Reject other
@@ -1854,6 +1862,8 @@ Design: [v0.48.0 spec](superpowers/specs/2026-11-09-v0.48.0-design.md).
 
 - `geo_timezone` is coordinate-derived and controls observing nights/astronomy;
   `timezone` is the user's display choice. Remote sites may legitimately differ.
+- Opening a saved site keeps its stored `geo_timezone`, which may be a
+  correction; look it up again only when the coordinates change.
 - Keep `tzdata` as a backend dependency. Windows has no system time-zone
   database, so `ZoneInfo` fails without it. In issue #16, the weather forecast
   and the planner both returned 500 for `Europe/Rome`. Tests using the
@@ -1977,9 +1987,11 @@ Design: [v0.48.0 spec](superpowers/specs/2026-11-09-v0.48.0-design.md).
   A snapped crossing positions the marker. Its readout uses the same sampled
   night for the date, hours and Moon data.
 - Wishlist drag previews are temporary. Cancel, dropping outside a section
-  or dropping on the dragged item restores the previous order. Apply the final
+  or dropping an item back where it started restores the previous order. Apply the final
   drop target to the order at drag start. A saved move refreshes both the full
   wishlist and calendar.
+- The previewed card is itself a drop target, so releasing over it after it
+  moved sections is a normal drop and is saved.
 - Planner thumbnails use IntersectionObserver (`rootMargin: '400px'`) to mount
   images near the nested scroll viewport. Native image lazy loading stalled
   below the first viewport here. Keep eager callers eager.

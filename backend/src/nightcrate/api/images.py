@@ -381,7 +381,7 @@ async def edit_header(request: HeaderEditRequest) -> list[dict]:
         if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
             raise HTTPException(
                 status_code=403,
-                detail="Cannot save the FITS header. Check folder write permissions.",
+                detail="Cannot save the FITS header. The file or its folder is read-only.",
             ) from exc
         if exc.errno == errno.ENOSPC:
             raise HTTPException(

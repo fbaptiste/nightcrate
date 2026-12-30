@@ -232,7 +232,10 @@ export default function WishlistTab() {
 
   function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
-    if (!over || active.id === over.id) {
+    // The card previewed in another section is itself a drop target, so a
+    // normal drop there usually lands on the card being dragged.
+    const onItself = over?.id === active.id;
+    if (!over || (onItself && localGroups === beforeDrag.current)) {
       cancelDrag();
       return;
     }
@@ -243,7 +246,9 @@ export default function WishlistTab() {
 
     if (activeIdStr.startsWith("item-")) {
       const previous = beforeDrag.current;
-      const next = moveItem(previous, activeIdStr, overIdStr, false);
+      const next = onItself
+        ? localGroups
+        : moveItem(previous, activeIdStr, overIdStr, false);
       setLocalGroups(next);
       const order: ReorderItem[] = next.flatMap((group) =>
         group.items.map((item, index) => ({

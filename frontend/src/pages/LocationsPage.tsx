@@ -358,7 +358,6 @@ export default function LocationsPage() {
       setSelectedLocationId(null);
     }
   }, [locations, selectedLocationId]);
-  const geoTzTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const { data: timezones = [] } = useQuery({
     queryKey: ["timezones"],
     queryFn: fetchTimezones,
@@ -375,11 +374,21 @@ export default function LocationsPage() {
       if (!geoTzEditable) setForm((prev) => ({ ...prev, geo_timezone: "" }));
       return;
     }
-    clearTimeout(geoTzTimerRef.current);
-    geoTzTimerRef.current = setTimeout(async () => {
+    let stale = false;
+    // The saved zone may be a correction, so look it up only if the site moves.
+    if (
+      editingLocation?.geo_timezone &&
+      lat === editingLocation.latitude &&
+      lon === editingLocation.longitude
+    ) {
+      const saved = editingLocation.geo_timezone;
+      if (!geoTzEditable) setForm((prev) => ({ ...prev, geo_timezone: saved }));
+      return;
+    }
+    const timer = setTimeout(async () => {
       try {
         const result = await fetchGeoTimezone(lat, lon);
-        if (geoTzEditable) return;
+        if (stale || geoTzEditable) return;
         setForm((prev) => ({
           ...prev,
           geo_timezone: result.geo_timezone ?? "",
@@ -392,11 +401,15 @@ export default function LocationsPage() {
               : prev.timezone,
         }));
       } catch {
-        if (!geoTzEditable) setForm((prev) => ({ ...prev, geo_timezone: "" }));
+        if (!stale && !geoTzEditable) setForm((prev) => ({ ...prev, geo_timezone: "" }));
       }
     }, 500);
-    return () => clearTimeout(geoTzTimerRef.current);
-  }, [form.latitude, form.longitude]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Also drops an answer still on its way when the site or field changes.
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [form.latitude, form.longitude, geoTzEditable, editingLocation]);
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["locations"] });

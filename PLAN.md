@@ -77,7 +77,15 @@ shorter README, and "a wikiset of pages in the github project".
   fixed, and the horizon confirmation now mentions Wishlist assignments.
   Full suite afterwards: 5,016 passed, 5 skipped. (Claude)
 - [x] Fred read the pages and approved publishing the wiki (2026-12-30: "this
-  looks good").
+  looks good"). Published the same day.
+- [x] **Local review before publishing** (2026-12-30): five findings, all
+  confirmed and fixed: three in saving FITS headers (long values and files
+  without final padding were refused, write-protected files were replaced),
+  wishlist drops into another section that weren't saved, and a corrected
+  site time zone overwritten in the edit form. Two Codex reviews of those
+  fixes found eight more edge cases, one of them already fixed; all have
+  tests or a browser check. Full suite afterwards: 5,036 passed, 5 skipped.
+  (Claude)
 - [ ] Merge this branch, run `release.yml` again, and Fred tries the draft's
   installers before it is published.
 

@@ -1,15 +1,20 @@
 """FITS file I/O — loading image data, reading headers, listing extensions."""
 
+import errno
+import math
 import os
+import re
 import shutil
 import stat
 import tempfile
+import warnings
 from pathlib import Path
 from threading import Lock
 from typing import BinaryIO
 
 import numpy as np
 from astropy.io import fits
+from astropy.io.fits.verify import VerifyError, VerifyWarning
 
 from nightcrate.services.fits_header_map import get_keyword_description
 from nightcrate.services.imaging import normalize_to_01, reshape_color
@@ -93,8 +98,16 @@ STRUCTURAL_KEYWORDS = frozenset(
         "END",
         "",
         "BITPIX",
+        "BLANK",
+        "PCOUNT",
+        "GCOUNT",
+        "TFIELDS",
+        "THEAP",
+        "XTENSION",
     }
 )
+# These say how to read a table's bytes, so changing one changes its values.
+_TABLE_LAYOUT = re.compile(r"(TFORM|TBCOL|TDIM|TZERO|TSCAL|TNULL)\d+")
 
 
 def _coerce_value(raw: str, existing=None):
@@ -145,13 +158,30 @@ def update_header(
 ) -> list[dict]:
     """Publish a verified FITS edit in one replacement, preserving symlinks."""
     path = path.resolve(strict=True)
+    # Replacing a file needs only folder access, so honour its own protection.
+    if not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, "The file is read-only", str(path))
     original = path.stat()
     # Astropy creates its own temporary files when a header grows. Keep those
     # hidden and clean them up too, even if its resize fails midway.
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=".nightcrate-") as directory:
         staged = Path(directory) / "header.tmp"
         shutil.copyfile(path, staged)
-        expected = _edit_copy(staged, hdu, operations)
+        # Astropy can't lengthen a header when the final padding is missing.
+        if original.st_size % 2880:
+            with fits.open(path, memmap=False, disable_image_compression=True) as hdul:
+                last = hdul[-1]
+                info = last.fileinfo()
+                missing = info["datLoc"] + info["datSpan"] - original.st_size
+                padding = _padding_byte(last)
+            # Stray bytes after the last block are left as they are.
+            if missing > 0:
+                with staged.open("ab") as copy:
+                    copy.write(padding * missing)
+        try:
+            expected = _edit_copy(staged, hdu, operations)
+        except VerifyError as exc:
+            raise ValueError("A keyword and its value are too long for a FITS header.") from exc
         with staged.open("r+b") as saved:
             os.fsync(saved.fileno())
         cards = _verify_copy(path, staged, hdu, expected)
@@ -179,9 +209,13 @@ def _edit_copy(path: Path, hdu: int, operations: list[dict]) -> dict:
         # Validate all operations first (fail-fast)
         for op_dict in operations:
             op = op_dict["op"]
-            key = op_dict["key"].upper()
+            key = fits.Card.normalize_keyword(op_dict["key"].strip())
 
-            if key in STRUCTURAL_KEYWORDS or key.startswith("NAXIS"):
+            if (
+                key in STRUCTURAL_KEYWORDS
+                or key.startswith("NAXIS")
+                or _TABLE_LAYOUT.fullmatch(key)
+            ):
                 raise ValueError(f"Cannot modify structural keyword: {key}")
             if image_header is not None and key in header and key not in image_header:
                 raise ValueError(f"Cannot modify compression keyword: {key}")
@@ -201,7 +235,7 @@ def _edit_copy(path: Path, hdu: int, operations: list[dict]) -> dict:
         expected = {}
         for op_dict in operations:
             op = op_dict["op"]
-            key = op_dict["key"].upper()
+            key = fits.Card.normalize_keyword(op_dict["key"].strip())
 
             if op == "update":
                 raw = op_dict.get("value")
@@ -219,17 +253,43 @@ def _edit_copy(path: Path, hdu: int, operations: list[dict]) -> dict:
             elif op == "delete":
                 del header[key]
 
-            expected[key] = None if op == "delete" else (header[key], header.comments[key])
+            expected[key] = None if op == "delete" else _stored_card(header, key)
 
     # Update mode flushes on close. A second flush can reuse a closed file
     # after Astropy resizes a compressed extension.
     return expected
 
 
+def _padding_byte(hdu) -> bytes:
+    return b" " if isinstance(hdu, fits.TableHDU) else b"\0"
+
+
+def _stored_card(header: fits.Header, key: str) -> tuple:
+    """What the file will hold: a card has 80 characters, so the last digits of
+    a decimal are rounded and a long comment is cut. Nothing else may change."""
+    value = header[key]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", VerifyWarning)
+        card = fits.Card.fromstring(header.cards[key].image)
+        stored = card.value
+        if isinstance(value, float) and isinstance(stored, float):
+            # A long keyword leaves less room, which must not cost more digits.
+            usual = fits.Card.fromstring(fits.Card("KEY", value).image).value
+            same = math.isclose(stored, usual, rel_tol=1e-15)
+        elif isinstance(value, str) and isinstance(stored, str):
+            same = stored == value.rstrip()  # FITS ignores trailing spaces
+        else:
+            same = type(stored) is type(value) and stored == value
+        if not same:
+            raise ValueError(f"The value of {key} is too long to store in a FITS header.")
+        return stored, card.comment
+
+
 def _verify_copy(original: Path, staged: Path, hdu: int, expected: dict) -> list[dict]:
     with (
-        fits.open(original, memmap=False) as before,
+        fits.open(original, memmap=False, disable_image_compression=True) as before,
         fits.open(staged, memmap=False) as after,
+        fits.open(staged, memmap=False, disable_image_compression=True) as stored,
         original.open("rb") as source,
         staged.open("rb") as saved,
     ):
@@ -248,21 +308,31 @@ def _verify_copy(original: Path, staged: Path, hdu: int, expected: dict) -> list
             if not matches:
                 raise ValueError(f"Could not verify the saved FITS keyword {key}.")
 
-        if len(before) != len(after):
+        if len(before) != len(stored):
             raise ValueError("The number of FITS extensions changed during editing.")
         # Compare on-disk blocks (including compressed tiles and table heaps).
         # Header growth can move each block to a different offset.
-        for old, new in zip(before, after, strict=True):
+        for old, new in zip(before, stored, strict=True):
             left, right = old.fileinfo(), new.fileinfo()
             remaining = left["datSpan"]
-            if remaining != right["datSpan"]:
+            if remaining != right["datSpan"] or old.size != new.size:
                 raise ValueError("The FITS data size changed during editing.")
             source.seek(left["datLoc"])
             saved.seek(right["datLoc"])
             while remaining:
                 size = min(remaining, 1024 * 1024)
                 block = source.read(size)
-                if len(block) != size or block != saved.read(size):
+                copy = saved.read(size)
+                # Some programs leave out the padding after the last data block.
+                # The copy has it, so only the padding may differ.
+                if len(block) < size:
+                    done = left["datSpan"] - remaining + len(block)
+                    if done < old.size:
+                        raise ValueError("The FITS file is incomplete.")
+                    if copy[: len(block)] != block or copy[len(block) :].strip(_padding_byte(old)):
+                        raise ValueError("The FITS data changed during editing.")
+                    break
+                if block != copy:
                     raise ValueError("The FITS data changed during editing.")
                 remaining -= size
         return _header_cards(header)

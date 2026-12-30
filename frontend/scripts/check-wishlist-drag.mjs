@@ -23,14 +23,23 @@ const drag = new Function("original", "assert", `
   ${code}
   const active = { id: "item-1" };
   const over = { id: "section-2" };
-  for (const drop of [active, null]) {
-    handleDragStart({ active });
-    handleDragOver({ active, over });
-    assert.equal(localGroups[1].items.length, 1);
-    handleDragEnd({ active, over: drop });
-    assert.deepEqual(localGroups, original);
-    assert.equal(saved, undefined);
-  }
+  // Dropped outside every section, or back where it started: nothing changes.
+  handleDragStart({ active });
+  handleDragOver({ active, over });
+  assert.equal(localGroups[1].items.length, 1);
+  handleDragEnd({ active, over: null });
+  assert.deepEqual(localGroups, original);
+  assert.equal(saved, undefined);
+  handleDragStart({ active });
+  handleDragEnd({ active, over: active });
+  assert.deepEqual(localGroups, original);
+  assert.equal(saved, undefined);
+  // The previewed card is the nearest target on release, so this is a move.
+  handleDragStart({ active });
+  handleDragOver({ active, over });
+  handleDragEnd({ active, over: active });
+  assert.deepEqual(saved, [{ dso_id: 1, section_id: 2, sort_order: 0 }]);
+  assert.equal(localGroups[1].items.length, 1);
   for (const preview of [true, false]) {
     localGroups = original;
     saved = undefined;
