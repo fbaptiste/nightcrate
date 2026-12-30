@@ -205,7 +205,7 @@ def test_growing_header_preserves_all_data_blocks(editable_fits: Path, kind: str
         hdul.append(extension)
         hdul.append(fits.ImageHDU(image + 1))
     before = _data_blocks(editable_fits)
-    decoded = fits.getdata(editable_fits, 1)
+    decoded = fits.getdata(editable_fits, 1, memmap=False)
     operations = [{"op": "add", "key": f"TEST{i}", "value": str(i)} for i in range(40)]
     fits_io.update_header(editable_fits, 1, operations)
     assert _data_blocks(editable_fits) == before
@@ -557,7 +557,7 @@ def test_long_number_is_stored_as_the_card_can_hold_it(editable_fits: Path):
 
 @pytest.mark.parametrize("extra_cards", [0, 60])
 def test_file_without_final_padding_can_be_edited(editable_fits: Path, extra_cards: int):
-    pixels = fits.getdata(editable_fits)
+    pixels = fits.getdata(editable_fits, memmap=False)
     with fits.open(editable_fits) as hdul:
         end = hdul[0].fileinfo()["datLoc"] + hdul[0].size
     editable_fits.write_bytes(editable_fits.read_bytes()[:end])
@@ -633,7 +633,7 @@ def test_text_table_is_padded_with_spaces(tmp_path: Path):
 
 @pytest.mark.parametrize("extra_cards", [0, 60])
 def test_file_with_stray_bytes_at_the_end_can_be_edited(editable_fits: Path, extra_cards: int):
-    pixels = fits.getdata(editable_fits)
+    pixels = fits.getdata(editable_fits, memmap=False)
     with editable_fits.open("ab") as stream:
         stream.write(b"abc")
     operations = [{"op": "update", "key": "OBJECT", "value": "M43"}]

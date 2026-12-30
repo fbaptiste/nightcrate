@@ -48,7 +48,9 @@ Shared architecture, checks, and privacy rules live in [CLAUDE.md](../CLAUDE.md)
   time still match. Refuse a write-protected file first, because replacing one
   needs only folder access. On Windows, retry a refused replacement for about
   two seconds, checking the target again each time: virus scanners and
-  indexers can hold a new file open briefly.
+  indexers can hold a new file open briefly. Windows also refuses to replace
+  a file that is still memory-mapped, so read pixels with `memmap=False`
+  unless the mapping is released before returning; Astropy maps by default.
 - **A FITS card holds 80 characters.** A long comment is cut and the last
   digits of a decimal are rounded; accept only those two losses and refuse any
   other. Restore a missing final padding on the copy (spaces for a text table,
