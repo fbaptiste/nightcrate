@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+const chart = await readFile("src/components/phd2/TimeSeriesChart.tsx", "utf8");
+assert.match(chart,/zoomDomain\(e.transform/);
+const page = await readFile("src/pages/Phd2AnalyzerPage.tsx", "utf8");
+assert.match(page,/setExportError/);
+const { guideValue, zoomDomain, exportLog } = await import("../src/lib/guidingDisplay.ts");
+assert.equal(guideValue(-0.04,1),"0.0");
+assert.equal(guideValue(-0.006,2),"-0.01");
+assert.equal(zoomDomain({k:1,x:0}, [0,60]),null);
+assert.deepEqual(zoomDomain({k:2,x:0}, [0,30]),[0,30]);
+await assert.rejects(exportLog("/test", async () => new Response("failed", {status:500})),/500/);
+await assert.rejects(exportLog("/test", async () => {throw new Error("Offline")}),/Offline/);

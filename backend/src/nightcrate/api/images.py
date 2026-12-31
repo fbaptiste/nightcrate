@@ -1,6 +1,7 @@
 """Unified image API endpoints — dispatches by file type (FITS, XISF, PNG/JPEG/TIFF)."""
 
 import asyncio
+import errno
 import io
 import logging
 import math
@@ -121,6 +122,17 @@ def _pattern(value: PatternName | None) -> CfaPattern | None:
     return parse_bayer(value) if value is not None else None
 
 
+def _path_cache_key(p: Path, ft: str, idx: int) -> tuple:
+    if ft == "pxiproject":
+        try:
+            return ("pxiproject", *image_preview.project_identity(p, idx))
+        except image_preview.PreviewNotFound as exc:
+            raise FileNotFoundError(str(exc)) from exc
+        except image_preview.PreviewUnreadable as exc:
+            raise ValueError(str(exc)) from exc
+    return (str(p), p.stat().st_mtime, idx)
+
+
 def _get_cached_image(
     p: Path | BinaryIO,
     ft: str,
@@ -128,17 +140,16 @@ def _get_cached_image(
     hdu: int,
     cache_key: tuple | None = None,
     pattern: PatternName | None = None,
-) -> LoadedImage:
-    """Load a :class:`LoadedImage` with TTL cache and per-key locking.
+) -> tuple[LoadedImage, tuple | None]:
+    """Return the pixels and the key captured before loading them.
 
     cache_key is used for archive entries (BytesIO) so concurrent requests
     share cached data instead of loading independently.
     """
     if isinstance(p, Path):
-        key = (str(p), p.stat().st_mtime, idx, hdu, pattern)
-    elif cache_key is not None:
-        key = (*cache_key, hdu, pattern)
-    else:
+        cache_key = _path_cache_key(p, ft, idx)
+
+    def load() -> LoadedImage:
         return load_resolved(
             p,
             ft,
@@ -147,34 +158,16 @@ def _get_cached_image(
             pattern_override=_pattern(pattern),
             reject_recorded_pattern=True,
         )
-    return _cached_compute(
-        key,
-        _cache,
-        lambda: load_resolved(
-            p,
-            ft,
-            idx,
-            hdu,
-            pattern_override=_pattern(pattern),
-            reject_recorded_pattern=True,
-        ),
-    )
+
+    if cache_key is None:
+        return load(), None
+    key = (*cache_key, hdu, pattern)
+    return _cached_compute(key, _cache, load), key
 
 
-def _get_or_compute_stats(
-    image: LoadedImage,
-    p: Path | BinaryIO,
-    idx: int,
-    hdu: int,
-    cache_key: tuple | None = None,
-    pattern: PatternName | None = None,
-) -> ImageStats:
-    """Return stats from cache or compute once with per-key locking."""
-    if isinstance(p, Path):
-        key = (str(p), p.stat().st_mtime, idx, hdu, pattern)
-    elif cache_key is not None:
-        key = (*cache_key, hdu, pattern)
-    else:
+def _get_or_compute_stats(image: LoadedImage, key: tuple | None) -> ImageStats:
+    """Use the pixel version even if a header save has since replaced the file."""
+    if key is None:
         return compute_channel_stats(samples_of(image), image)
     return _cached_compute(
         key,
@@ -384,6 +377,21 @@ async def edit_header(request: HeaderEditRequest) -> list[dict]:
         return await asyncio.to_thread(fits_io.update_header, p, request.hdu, ops)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Cannot save the FITS header. The file or its folder is read-only, "
+                    "or another program is using the file."
+                ),
+            ) from exc
+        if exc.errno == errno.ENOSPC:
+            raise HTTPException(
+                status_code=507, detail="Not enough disk space to save the FITS header."
+            ) from exc
+        logger.exception("Failed to save FITS header for %s", p)
+        raise HTTPException(status_code=500, detail="Could not save the FITS header.") from exc
     except Exception as exc:
         logger.exception("update_header failed for %s (hdu=%s, ops=%d)", p, request.hdu, len(ops))
         raise HTTPException(status_code=500, detail="Internal processing error") from exc
@@ -507,8 +515,8 @@ def _compute_stats(
     pattern: PatternName | None = None,
 ) -> dict:
     """Load image and compute stats (runs in thread pool). Uses stats cache."""
-    image = _get_cached_image(p, ft, idx, hdu, cache_key=cache_key, pattern=pattern)
-    return asdict(_get_or_compute_stats(image, p, idx, hdu, cache_key=cache_key, pattern=pattern))
+    image, key = _get_cached_image(p, ft, idx, hdu, cache_key=cache_key, pattern=pattern)
+    return asdict(_get_or_compute_stats(image, key))
 
 
 @router.get("/stats")
@@ -539,7 +547,7 @@ def _compute_quality(
     p: Path | BinaryIO, ft: str, idx: int, hdu: int, cache_key: tuple | None = None
 ) -> dict:
     """Load image (cached) and measure star + level quality (runs in a thread)."""
-    image = _get_cached_image(p, ft, idx, hdu, cache_key=cache_key)
+    image, _ = _get_cached_image(p, ft, idx, hdu, cache_key=cache_key)
     return analyze_array(image, True)
 
 
@@ -592,7 +600,7 @@ def _read_pixel(
     pattern: PatternName | None = None,
 ) -> dict:
     """Load image and read a single pixel (runs in thread pool)."""
-    image = _get_cached_image(p, ft, idx, hdu, cache_key=cache_key, pattern=pattern)
+    image, _ = _get_cached_image(p, ft, idx, hdu, cache_key=cache_key, pattern=pattern)
     data = image.recorded
     color = image.kind == "colour"
     h, w = image.height, image.width
@@ -710,7 +718,7 @@ def _load_and_histogram(
     pattern: PatternName | None = None,
 ) -> dict:
     """Load image and compute histogram (runs in thread pool)."""
-    image = _get_cached_image(p, ft, idx, hdu, cache_key=cache_key, pattern=pattern)
+    image, _ = _get_cached_image(p, ft, idx, hdu, cache_key=cache_key, pattern=pattern)
     return _compute_histogram(image, bins)
 
 
@@ -742,8 +750,8 @@ def _compute_stats_and_histogram(
     pattern: PatternName | None = None,
 ) -> dict:
     """Load image once, compute both stats and histogram (runs in thread pool)."""
-    image = _get_cached_image(p, ft, idx, hdu, cache_key=cache_key, pattern=pattern)
-    stats = _get_or_compute_stats(image, p, idx, hdu, cache_key=cache_key, pattern=pattern)
+    image, key = _get_cached_image(p, ft, idx, hdu, cache_key=cache_key, pattern=pattern)
+    stats = _get_or_compute_stats(image, key)
     return {
         "stats": asdict(stats),
         "histogram": _compute_histogram(image, bins),
@@ -791,12 +799,12 @@ def _render_image(
     """
     if ft == "standard":
         return standard_io.load_image_bytes(p)
-    image = _get_cached_image(p, ft, idx, hdu, cache_key=cache_key, pattern=pattern)
+    image, key = _get_cached_image(p, ft, idx, hdu, cache_key=cache_key, pattern=pattern)
     data = display_of(image)
     # For auto-stretch, compute stats (with per-key locking to avoid
     # redundant computation with concurrent stats-histogram request)
     if linked and linked.stretch == "auto":
-        stats = _get_or_compute_stats(image, p, idx, hdu, cache_key=cache_key, pattern=pattern)
+        stats = _get_or_compute_stats(image, key)
         linked, per_channel, _ = resolve_auto_stretch(data, stats=stats)
         return render_image_png(data, linked=linked, per_channel=per_channel)
     return render_image_png(data, linked=linked, per_channel=per_channel)

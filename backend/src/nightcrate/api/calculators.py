@@ -286,8 +286,10 @@ class TonightResponse(BaseModel):
     nautical_twilight_start: str | None
     civil_twilight_start: str | None
     sunrise: str | None
+    # Between sunset and the next sunrise; null when it doesn't happen then.
     moonrise: str | None
     moonset: str | None
+    moon_up_at_sunset: bool
     moon_illumination_pct: float
     moon_phase_name: str
     # The deepest darkness the sun actually reaches, and how long it lasts.
@@ -343,8 +345,9 @@ async def tonight(
         nautical_twilight_start=_fmt_hhmm(night.darkness.nautical_start, display_tz),
         civil_twilight_start=_fmt_hhmm(night.darkness.civil_start, display_tz),
         sunrise=_fmt_hhmm(night.sunrise, display_tz),
-        moonrise=night.moon.moonrise,
-        moonset=night.moon.moonset,
+        moonrise=_fmt_hhmm(night.moon.moonrise_utc, display_tz),
+        moonset=_fmt_hhmm(night.moon.moonset_utc, display_tz),
+        moon_up_at_sunset=night.moon.up_at_start,
         moon_illumination_pct=night.moon.illumination_pct,
         moon_phase_name=night.moon.phase_name,
         deepest_darkness_reached=night.deepest_darkness_reached,

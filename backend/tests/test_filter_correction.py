@@ -51,6 +51,49 @@ async def test_bulk_filter_correction_survives_rescan(client: AsyncClient, tmp_p
     assert {row["filter_name_source"] for row in rows} == {"user"}
 
 
+async def test_type_change_reopens_quality_analysis(client: AsyncClient, tmp_path: Path):
+    project_id, _ = await _fits_project(client, tmp_path)
+    frame_id = (await _frames(client, project_id))[0]["id"]
+    url = f"/api/projects/{project_id}/catalog/frames/{frame_id}/classification"
+    for original, corrected in [("light", "dark"), ("dark", "light")]:
+        async with get_db() as conn:
+            await conn.execute(
+                "UPDATE sub_frame SET frame_type = ?, hfr = 2, star_count = 10, "
+                "snr_estimate = 3, median_adu = 100, background_adu = 90, "
+                "quality_status = 'ok', quality_analyzed_at = datetime('now'), "
+                "quality_units = 'adu', quality_method = 2 WHERE id = ?",
+                (original, frame_id),
+            )
+            await conn.commit()
+        for frame_type in (original, corrected):
+            response = await client.patch(url, json={"frame_type": frame_type})
+            assert response.status_code == 200, response.text
+            pending = await client.get(f"/api/projects/{project_id}/catalog/analyze/pending")
+            assert (frame_id in pending.json()["frame_ids"]) == (frame_type != original)
+            async with get_db() as conn:
+                cursor = await conn.execute("SELECT * FROM sub_frame WHERE id = ?", (frame_id,))
+                row = await cursor.fetchone()
+            assert row["quality_method"] == 2
+            assert (row["median_adu"], row["background_adu"], row["quality_units"]) == (
+                100,
+                90,
+                "adu",
+            )
+            if frame_type == original:
+                assert row["quality_analyzed_at"] is not None
+                assert row["hfr"] == 2
+            else:
+                for field in (
+                    "hfr",
+                    "star_count",
+                    "snr_estimate",
+                    "quality_analyzed_at",
+                    "quality_status",
+                    "quality_error",
+                ):
+                    assert row[field] is None
+
+
 async def test_reset_filter_rederives(client: AsyncClient, tmp_path: Path):
     project_id, _folder = await _fits_project(client, tmp_path, "Reset filter")
     frame = (await _frames(client, project_id))[0]

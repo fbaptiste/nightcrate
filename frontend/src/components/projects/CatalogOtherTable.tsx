@@ -72,7 +72,7 @@ const OtherRow = memo(function OtherRow({ row, projectId, timezone, selected, on
         {correctable && (
           <Box
             component="img"
-            src={catalogThumbnailUrl(projectId, row.id)}
+            src={catalogThumbnailUrl(projectId, row.id, row.thumbnail_version)}
             alt=""
             loading="lazy"
             sx={{ width: 36, height: 24, display: "block", objectFit: "cover", borderRadius: "3px", bgcolor: "action.hover" }}

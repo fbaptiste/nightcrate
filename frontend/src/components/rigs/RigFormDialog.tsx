@@ -19,6 +19,7 @@ import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
 import FilterSlotGrid from "@/components/rigs/FilterSlotGrid";
+import { fitWheelSlots } from "@/lib/wheelSlots";
 import RigChangePrompt from "@/components/rigs/RigChangePrompt";
 import {
   MY_SOFTWARE_LABEL,
@@ -208,6 +209,7 @@ export default function RigFormDialog({
   onSaved,
 }: RigFormDialogProps) {
   const [form, setForm] = useState<FormState>(emptyForm);
+  const [removedSlots, setRemovedSlots] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
   const [pendingChange, setPendingChange] = useState<{
     detail: RigChangeChoiceDetail;
@@ -231,6 +233,7 @@ export default function RigFormDialog({
   useEffect(() => {
     if (open) {
       setForm(rig ? rigToForm(rig) : emptyForm());
+      setRemovedSlots([]);
       setErrors({});
       setPendingChange(null);
     }
@@ -679,10 +682,9 @@ export default function RigFormDialog({
                 ) ?? null
               }
               onChange={(_e, value) => {
-                set("filter_wheel_id", value ? value.id : null);
-                if (!value) {
-                  set("filter_slots", []);
-                }
+                const { slots, removed } = fitWheelSlots(form.filter_slots, value?.num_positions ?? 0);
+                setForm(prev => ({ ...prev, filter_wheel_id: value?.id ?? null, filter_slots: slots }));
+                setRemovedSlots(value ? removed : []);
               }}
               isOptionEqualToValue={(opt, val) => opt.id === val.id}
               renderOption={(props, option) => (
@@ -698,6 +700,12 @@ export default function RigFormDialog({
               )}
             />
 
+            {removedSlots.length > 0 && (
+              <Alert severity="warning" onClose={() => setRemovedSlots([])}>
+                Removed filter assignments from slots {removedSlots.join(", ")} because
+                they exceed this wheel’s capacity.
+              </Alert>
+            )}
             {selectedFilterWheel && (
               <FilterSlotGrid
                 numPositions={selectedFilterWheel.num_positions}

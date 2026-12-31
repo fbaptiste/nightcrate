@@ -1610,12 +1610,7 @@ async def dsos_in_region(
     The region is a bounding box centred on (ra_center, dec_center) with
     side ``extent_deg``, inflated by 10% so objects whose centre sits
     just outside the frame but whose angular extent reaches inward are
-    still returned.
-
-    TODO: RA wrap-around near 0h/24h is not handled — a target whose
-    region crosses RA=0 silently drops objects on the far side of the
-    meridian. Acceptable for Pass B; revisit when planning targets near
-    the celestial prime meridian.
+    still returned. The RA interval wraps across 0h in either direction.
     """
     half = (extent_deg / 2.0) * 1.1
     dec_min = max(-90.0, dec_center_deg - half)
@@ -1636,7 +1631,9 @@ async def dsos_in_region(
             WHERE active = 1
               AND ra_deg IS NOT NULL AND dec_deg IS NOT NULL
               AND dec_deg BETWEEN ? AND ?
-              AND ra_deg  BETWEEN ? AND ?
+              AND (ra_deg BETWEEN ?3 AND ?4
+                   OR ra_deg BETWEEN ?3 + 360 AND ?4 + 360
+                   OR ra_deg BETWEEN ?3 - 360 AND ?4 - 360)
               AND (? IS NULL OR id != ?)
             ORDER BY COALESCE(maj_axis_arcmin, 0) DESC
             LIMIT ?

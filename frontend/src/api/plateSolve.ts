@@ -1,3 +1,5 @@
+import { ApiError } from "./client";
+import { errorText } from "@/lib/errorText";
 import { apiFetch } from "./client";
 
 export type PlateSolver = "native" | "astap";
@@ -95,41 +97,13 @@ export interface PlateSolveResult {
 export function parseApiError(
   err: unknown,
 ): { message: string; failureReason: string | null; attempts: SolveAttempt[] } {
-  const raw = err instanceof Error ? err.message : typeof err === "string" ? err : String(err ?? "");
-  const fallback = raw.trim() || "Plate solve failed.";
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || !("detail" in parsed)) {
-      return { message: fallback, failureReason: null, attempts: [] };
-    }
-    const detail = (parsed as { detail: unknown }).detail;
-    if (typeof detail === "string") {
-      return { message: detail || fallback, failureReason: null, attempts: [] };
-    }
-    if (typeof detail === "object" && detail !== null) {
-      const message = "message" in detail ? (detail as { message: unknown }).message : null;
-      const failureReason =
-        "failure_reason" in detail
-          ? (detail as { failure_reason: unknown }).failure_reason
-          : null;
-      const attempts = "attempts" in detail ? (detail as { attempts: unknown }).attempts : null;
-      return {
-        message: typeof message === "string" && message ? message : fallback,
-        failureReason: typeof failureReason === "string" ? failureReason : null,
-        attempts: Array.isArray(attempts) ? (attempts as SolveAttempt[]) : [],
-      };
-    }
-  } catch {
-    // apiFetch also uses plain response text for non-JSON errors.
-  }
-  if (raw.trimStart().startsWith("<")) {
-    return {
-      message: "The server returned an unexpected response. Check that NightCrate's backend is running.",
-      failureReason: null,
-      attempts: [],
-    };
-  }
-  return { message: fallback, failureReason: null, attempts: [] };
+  const detail = err instanceof ApiError ? err.detail : null;
+  const info = detail as { failure_reason?: unknown; attempts?: unknown } | null;
+  return {
+    message: errorText(err, "Plate solve failed."),
+    failureReason: typeof info?.failure_reason === "string" ? info.failure_reason : null,
+    attempts: Array.isArray(info?.attempts) ? info.attempts as SolveAttempt[] : [],
+  };
 }
 
 export interface AstapValidation {

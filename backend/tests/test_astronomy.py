@@ -66,8 +66,8 @@ class TestNightSummary:
         )
         assert summary.moon.moonrise_utc is not None
         assert summary.moon.moonrise_utc.tzinfo is UTC
-        assert summary.moon.moonset_utc is not None
-        assert summary.moon.moonset_utc.tzinfo is UTC
+        # That thin waning Moon rises just before the Sun and sets the next afternoon.
+        assert summary.moon.moonset_utc is None
 
     def test_elongation_field(self, summary: NightSummary):
         """The renamed field elongation_deg should exist and be in range."""
@@ -514,3 +514,25 @@ def test_moon_runs_follow_the_deepest_darkness_reached():
     intervals = nautical.dark_intervals["nautical"]
     assert nautical.moon_runs[0][0] == intervals[0][0]
     assert nautical.moon_runs[-1][1] == intervals[-1][1]
+
+
+@pytest.mark.parametrize(
+    ("night", "rise", "set_", "up_at_sunset"),
+    [
+        # Rises 00:09 and sets 11:59 on the 30th, both before that night begins.
+        (date(2026, 12, 30), "2026-12-31 01:10", None, False),
+        # Up at sunset, sets during the night.
+        (date(2026, 11, 14), None, "2026-11-14 21:47", True),
+        (date(2026, 11, 26), "2026-11-26 19:31", None, False),
+    ],
+)
+def test_moon_times_belong_to_the_chosen_night(night, rise, set_, up_at_sunset):
+    summary, _, _ = _phoenix_runs(night)
+    zone = ZoneInfo("America/Phoenix")
+
+    def local(moment):
+        return moment and moment.astimezone(zone).strftime("%Y-%m-%d %H:%M")
+
+    assert local(summary.moon.moonrise_utc) == rise
+    assert local(summary.moon.moonset_utc) == set_
+    assert summary.moon.up_at_start is up_at_sunset

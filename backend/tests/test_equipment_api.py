@@ -261,6 +261,102 @@ class TestCameraCRUD:
 
 
 class TestTelescopeCRUD:
+    async def test_atomic_configurations(self, client: AsyncClient):
+        url = "/api/equipment/telescope"
+        parent = {
+            "manufacturer_id": (await _make_manufacturer(client))["id"],
+            "model_name": "Atomic OTA",
+            "aperture_mm": 80,
+            "connector_size_ids": [(await _make_connector_size(client, "Test connector"))["id"]],
+        }
+        native = {
+            "config_name": "Native",
+            "is_native": True,
+            "reduction_factor": 1,
+            "effective_focal_length_mm": 400,
+            "effective_focal_ratio": 5,
+        }
+        duplicate = dict(native, config_name="Second")
+        assert (
+            await client.post(url, json={**parent, "configurations": [native, duplicate]})
+        ).status_code == 409
+        created = await client.post(url, json={**parent, "configurations": [native]})
+        assert created.status_code == 201
+        item = created.json()
+        path = f"{url}/{item['id']}"
+        (cfg,) = item["configurations"]
+        changed = dict(native, id=cfg["id"], notes="Changed")
+        failed = {
+            "model_name": "Failed",
+            "connector_size_ids": [],
+            "configurations": [changed, duplicate],
+        }
+        assert (await client.put(path, json=failed)).status_code == 409
+        assert (await client.get(path)).json() == item
+        edited = await client.put(path, json={"configurations": [changed]})
+        assert edited.json()["configurations"][0]["notes"] == "Changed"
+        reducer = dict(native, config_name="Reducer", is_native=False, reduction_factor=0.8)
+        added = await client.put(path, json={"configurations": [reducer]})
+        _, other = added.json()["configurations"]
+        promoted = await client.put(
+            path,
+            json={
+                "retire_configuration_ids": [cfg["id"]],
+                "configurations": [dict(reducer, id=other["id"], is_native=True)],
+            },
+        )
+        assert promoted.status_code == 200
+        (remaining,) = promoted.json()["configurations"]
+        assert remaining["id"] == other["id"]
+        assert remaining["is_native"] is True
+
+    async def test_revive_native_preserves_rig(self, client: AsyncClient):
+        url = "/api/equipment/telescope"
+        parent = {
+            "manufacturer_id": (await _make_manufacturer(client))["id"],
+            "model_name": "Revival",
+            "aperture_mm": 80,
+        }
+        native = {
+            "config_name": "Native",
+            "is_native": True,
+            "reduction_factor": 1,
+            "effective_focal_length_mm": 400,
+            "effective_focal_ratio": 5,
+        }
+        telescope_id = (await client.post(url, json=parent)).json()["id"]
+        path = f"{url}/{telescope_id}"
+        child = f"{path}/configuration"
+        created = await client.post(child, json=dict(native, telescope_id=telescope_id))
+        config_id = created.json()["id"]
+        camera_id = (await client.get("/api/equipment/camera")).json()[0]["id"]
+        rig = await client.post(
+            "/api/rigs",
+            json={
+                "name": "Test rig",
+                "camera_id": camera_id,
+                "telescope_configuration_id": config_id,
+            },
+        )
+        assert rig.status_code == 201
+        assert (await client.delete(f"{child}/{config_id}")).status_code == 200
+        replacement = dict(
+            native, config_name="Restored", effective_focal_length_mm=480, effective_focal_ratio=6
+        )
+        saved = await client.put(path, json={"configurations": [replacement]})
+        assert saved.status_code == 200
+        (cfg,) = saved.json()["configurations"]
+        assert cfg["id"] == config_id
+        assert cfg["effective_focal_length_mm"] == 480
+        assert cfg["config_name"] == "Restored"
+        assert (await client.get(f"/api/rigs/{rig.json()['id']}")).json()[
+            "telescope_configuration_id"
+        ] == config_id
+        assert (await client.delete(f"{child}/{config_id}")).status_code == 200
+        restored = await client.post(child, json=dict(native, telescope_id=telescope_id))
+        assert restored.status_code == 201
+        assert restored.json()["id"] == config_id
+
     async def test_create_with_connectors(self, client: AsyncClient):
         mfr = await _make_manufacturer(client, "Celestron Scope")
         connector = await _make_connector_size(client, "3-inch")
@@ -421,6 +517,34 @@ class TestTelescopeCRUD:
 
 
 class TestFilterCRUD:
+    async def test_atomic_passbands(self, client: AsyncClient):
+        url = "/api/equipment/filter"
+        parent = {
+            "manufacturer_id": (await _make_manufacturer(client))["id"],
+            "filter_type_id": await _get_filter_type_id(client),
+            "model_name": "Atomic filter",
+        }
+        ha = {"line_name": "Ha", "central_wavelength_nm": 656.28}
+        bad = {"line_name": "Oiii", "central_wavelength_nm": -1}
+        invalid = {**parent, "passbands": [ha, bad]}
+        assert (await client.post(url, json=invalid)).status_code == 422
+        assert (
+            await client.post(url, json={**parent, "passbands": [dict(ha, line_name=None)]})
+        ).status_code == 422
+        created = await client.post(url, json={**parent, "passbands": [ha]})
+        assert created.status_code == 201
+        item = created.json()
+        path = f"{url}/{item['id']}"
+        (band,) = item["passbands"]
+        changed = dict(ha, id=band["id"], bandwidth_nm=3)
+        failed = {"model_name": "Failed", "passbands": [changed, bad]}
+        assert (await client.put(path, json=failed)).status_code == 422
+        assert (await client.get(path)).json() == item
+        edited = await client.put(path, json={"passbands": [changed]})
+        assert edited.json()["passbands"] == [dict(band, bandwidth_nm=3)]
+        removed = await client.put(path, json={"retire_passband_ids": [band["id"]]})
+        assert removed.json()["passbands"] == []
+
     async def test_create_and_add_passband(self, client: AsyncClient):
         mfr = await _make_manufacturer(client, "TestMfr_Antlia")
         ft_id = await _get_filter_type_id(client)

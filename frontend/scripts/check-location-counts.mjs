@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+const page = await readFile("src/pages/LocationsPage.tsx","utf8");
+assert.ok(page.includes("sqmChange("));
+const { sqmChange } = await import("../src/lib/skyBrightness.ts");
+let form = {bortle_class:"",sqm_reading:""};
+for (const digit of ["2","21","21.5"]) form = sqmChange(form,digit,true);
+assert.equal(form.bortle_class,"3");
+assert.equal(sqmChange(form,"20",false).bortle_class,"3");
+assert.equal(sqmChange(form,"",true).bortle_class,"");
+const { objectCount } = await import("../src/lib/dsoFormatters.ts");
+assert.equal(objectCount(1),"1 object");
+assert.equal(objectCount(0),"0 objects");

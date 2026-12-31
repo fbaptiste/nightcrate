@@ -1,340 +1,78 @@
 # NightCrate
 
-A free, local application for astrophotographers to plan nights, catalog imaging
-projects, and inspect their data. NightCrate connects the files and logs produced
-by capture software with the context needed to review and process them.
+NightCrate is a free, open-source app for astrophotographers. Plan a night,
+catalog your exposures in place and review what you captured on your computer.
+Use your usual processing software to reject frames, stack and process images.
 
-No account or telemetry. Catalogs and image processing stay on your machine;
-forecasts and survey imagery are fetched from external services when needed.
+![Target planner showing tonight's imaging options](docs/screenshots/planner-tonight.png)
 
-![Target planner](docs/screenshots/planner-tonight.png)
-
-## Features
-
-- **Home:** where your projects stand at a glance.
-  - Projects by stage: Not started, Capturing, Ready to process, Complete,
-    Paused, Abandoned. Each stage opens the Projects page filtered to it.
-  - The three most recently imaged projects, with hours per filter.
-  - The next two weeks' weather verdict for up to four of your locations
-    (the default, then those your active projects use, then the rest by
-    name), with each night's darkness and when the Moon is up.
-  - Your latest picture.
-  - The last 12 months (hours, nights, new pictures, your best night).
-  - Your rigs and locations, with their use.
-- **Projects and catalog:** bind folders or archives, classify captures from
-  headers, tag each folder's rig, inspect frames in a table grouped by night (or as
-  thumbnails), keep notes and finished images.
-  Files stay where they are. While a folder is scanned, the Files tab shows
-  the files being read, even if you leave and come back. Rescanning updates
-  the catalog without duplicating records within a project. Files a scan couldn't catalog, such as a damaged
-  XISF, are listed with the reason under "Not cataloged". A project can start with a finished image and manual
-  sessions; importing raw captures is optional. Plate solving a project image
-  identifies the catalog objects in it, and you choose one or more as main
-  targets. Each project has a status (Active, Ready to process, Paused,
-  Complete, Abandoned) that you set from its title, and a "Plate solved" pill that opens its
-  Plate Solve tab. A plate-solved project's Info tab lists its targets with
-  their catalog numbers, constellation, distance and Wikipedia links, every
-  other catalogued object in the picture, nearest first, and the
-  constellation at the picture's centre. A sky chart shows that
-  constellation's stars and stick figures, with the picture marked, and the
-  date the picture's centre is on the meridian at midnight. Opened full
-  screen, it pans and zooms, from the whole sky in to your own picture
-  drawn in place at its plate-solved size and rotation, and names the
-  brighter stars (the IAU names, more of them as you zoom in).
-  - **Thumbnails:** frame each picture as you want it shown, separately for
-    small, medium and large views. Every frame is 4:3 and may extend onto a
-    black mat, so a tall image can have black at its sides.
-  - **Setups:** each rig on a project opens its full setup (telescope,
-    camera, image scale, field of view, filters, mount, guiding, computer,
-    software), side by side with any earlier setup the project used. A
-    project can change a rig for itself only, for example a guide scope
-    instead of the rig's off-axis guider.
-  - **Software:** list the programs used on a project, each with a version
-    if you want one.
-- **Gallery:** every project's picture, as you framed it or whole, in a list
-  or small, medium or large grids.
-  - Search for an object by name or designation, with suggestions as you
-    type. "M1" finds M 1, not M 10. Optionally include every object in each
-    plate-solved image: results say whether the object is a main target or
-    in the picture, and show the plate-solved picture with the object
-    marked.
-  - Filter by catalog, object type, constellation, status, rig and imaging
-    dates. Sort by latest or first imaging date, or by name.
-  - Click an image to turn its card over: the targets' Messier and NGC
-    numbers and Wikipedia links, their constellation, and their distance in
-    light-years (or range of distances), on a distance ruler from 100
-    light-years to 10 billion that also places the other catalogued objects
-    in a plate-solved picture. Below them are
-    the imaging months and nights, total integration, rigs and status. The
-    list view shows the same. Expand any image to full size and step through
-    the results with the arrow keys or by swiping; while the slideshow is
-    paused, click or tap the picture to turn it over to the same details.
-  - Play a slideshow from the full-size view, on a computer, tablet or
-    phone. ↑ and ↓ (or − and +) lengthen or shorten the time per picture,
-    which is remembered. ← and → still step without stopping it. The
-    Messier page's full-size view has it too.
-- **Messier checklist:** all 110 objects, each showing your own image when a
-  project has one, or a sky-survey picture marked "Not imaged" until you
-  image it. A small map of the 110 shows your progress; click a box to jump
-  to its object. Objects not yet imaged that appear in one of your
-  plate-solved pictures are marked.
-  - Options: the projects under each picture, a rig's whole view on the
-    sky-survey pictures with how much of the field the object fills, and
-    which objects never rise at a chosen location.
-  - Several projects on one object: arrows step through their images.
-- **Sessions and integration:** enter capture batches manually or derive them
-  from cataloged lights. Batches are grouped by night with each night's rig,
-  setup and filter mix, and a note per night that survives rebuilding. View
-  totals by filter and observing night, and sub counts by filter and
-  exposure length. Duoband equipment-filter sessions count
-  toward each passed line and once toward total exposure time. Subs whose
-  files name no filter show as "Not recorded", and the Files tab can list
-  them on their own.
-- **Frame quality:** batch HFR, star count, star SNR, and background measurements,
-  with progress, cancellation, and sorting to find frames worth inspecting.
-- **Planning:** date/location/horizon-aware visibility, rig framing, filter-aware
-  target scores, sky tracks, annual visibility, wishlists and calendars.
-  Objects that are already a project's target carry a pill that opens it.
-- **Deep-sky catalogs:** OpenNGC (Messier, NGC, IC and Caldwell) is always
-  loaded. Sharpless 2, Barnard, LBN, LDN, Melotte, Arp, ACO galaxy clusters,
-  MCG, Herbig-Haro objects, Wolf-Rayet stars, planetary nebulae and Abell
-  planetary nebulae (both from HASH) are optional: add or remove each in
-  Admin's Catalogs section. An entry that names an existing object becomes
-  another name for it, and searching for an entry that covers several
-  objects, such as Arp 244 or the Cygnus Loop, finds each of them. Objects
-  carry their common names, from the catalogs and from NightCrate's own
-  reviewed list: every name is searchable, one is shown, and hovering a
-  result's name shows the others. The catalog and planner panels link to
-  SIMBAD, Wikipedia, Google search and Google Images.
-- **Image analysis:** FITS, XISF (including PixInsight 1.9.6's compressed,
-  checksummed files and the plate solutions it stores), PixInsight projects,
-  PNG/JPEG/TIFF, camera raw files (CR2, CR3, NEF, NRW, ARW, RAF including
-  X-Trans, ORF, RW2, PEF, DNG) and archive entries.
-  - **Colour-camera subs** show in colour. Their statistics, histogram and
-    pixel inspector report each colour's recorded values, and star
-    measurements never use interpolated pixels.
-  - Auto/manual stretch, histogram and pixel inspection; a metadata tab for
-    every format, with FITS header editing; aberration inspection.
-  - Built-in plate solving (Gaia DR3 stars, offline after a one-time
-    download), with ASTAP optional, and catalog-object overlays. Either solver
-    searches near the header position first and then the whole sky.
-- **Guiding:** standalone PHD2 log analysis with time-series and dispersion plots,
-  section/selection statistics, calibration geometry and range export.
-- **Equipment:** editable component catalog, personal rigs and smart-scope
-  presets, filter loadouts, imaging and guiding calculators.
-  - Changing the equipment on a rig you've used asks whether to apply the
-    change to existing projects (fixing a mistake) or only from now on (a
-    real change). From now on, older projects keep the setup they were shot
-    with, and a night can be moved to another setup by hand.
-  - Editing a camera, telescope or other record says how many rigs and
-    projects use it. Programs can hold their versions.
-- **Weather:** a personal Go / Uncertain / No verdict for each of the next 14
-  nights (the second week shown as an outlook). It uses imaging rules saved
-  per location:
-  - a total-cloud ceiling;
-  - a maximum precipitation chance, an amount threshold, and an optional
-    check of every model's amount;
-  - optional wind, dew and Moon limits.
-
-  You choose which cloud forecasts count (ECMWF, GFS, ICON); by default each
-  hour follows the majority, or disagreement can be shown as Uncertain.
-  Each night has per-night gear and imaging times and an hour-by-hour
-  breakdown against those limits. See
-  [weather algorithms](docs/weather-algorithms.md).
-- **Reference tools:** DSO catalog, locations/custom horizons, astronomy
-  calculators, Tonight summary, API documentation and activity console.
-
-![Image analyzer](docs/screenshots/image-analyzer.png)
-
-## Status
-
-Active development. Folder ingestion, derived sessions and frame measurements
-are implemented. Calibration coverage UI, guiding association with exposures,
-capture-log/autofocus integration and a unified session timeline are planned.
-Installers are available for macOS on Apple Silicon, 64-bit Windows and 64-bit
-Linux.
-
-Equipment is assigned through declared rigs and folder tags; automatic FITS
-equipment inference and integration goals were removed. Automatic sessions follow
-a project's files: scans, corrections, and rig and location changes rebuild them.
-A project with only hand-entered sessions builds them on request, so the same
-night isn't listed twice. Mixing manual and derived records for the same
-captures can currently inflate totals.
-
-See [the active plan](PLAN.md) for remaining work and the
-[documentation index](docs/README.md) for code locations and technical references.
+- Compare targets by visibility, moonlight and how they fit your camera.
+- Check the weather against your own imaging rules at each site.
+- Track exposure time by night, filter and equipment setup.
+- Browse your gallery and see your progress through the Messier list.
+- Inspect image statistics and star shapes, and identify objects by plate solving.
+- Review PHD2 guiding logs and compare selected stretches of a run.
+- Keep earlier equipment setups with the projects that used them.
 
 ## Install
 
-Download NightCrate from the [latest GitHub release](https://github.com/fbaptiste/nightcrate/releases/latest).
+Download the [latest release](https://github.com/fbaptiste/nightcrate/releases/latest)
+and choose the file for your computer.
 
-### macOS (Apple Silicon, macOS 14 or later)
+- **Mac** with Apple silicon and macOS 14 or later. Open the `.dmg` and drag
+  NightCrate into **Applications**.
+- **Windows** on 64-bit Intel or AMD. Run the `-setup.exe` installer.
+- **Linux** on 64-bit Intel or AMD. Make the `.AppImage` executable and run it.
+  Camera raw files are disabled in the Linux app.
 
-Download the `.dmg` and drag NightCrate to Applications. The first launch shows
-a warning because NightCrate is not signed by Apple. Open System Settings →
-Privacy & Security and click "Open Anyway" once.
+NightCrate doesn't include an object catalog. After setup, download OpenNGC in
+**Admin** → **Catalogs**, or the planner stays empty.
 
-After each update, macOS may ask again for permission to read folders such as
-Documents or an external drive. Allow it. Run NightCrate from Applications. It
-refuses to start from a folder reached through a symbolic link.
+For first-launch warnings, follow the [installation guide](https://github.com/fbaptiste/nightcrate/wiki/Install).
+The [wiki](https://github.com/fbaptiste/nightcrate/wiki) covers first steps,
+planning, catalogs, backups and using NightCrate on other devices.
 
-### Windows (64-bit)
+## Run from source
 
-Run the `.exe` installer. Administrator rights are not needed. If SmartScreen
-warns, click "More info", then "Run anyway" once.
+Install Python 3.14, [uv](https://docs.astral.sh/uv/), Node.js 22.12 or later
+with npm, and Make. From the repository root, run `make install` once. Use
+`make dev` for development or `make start` for the built app.
 
-### Linux (64-bit)
+```sh
+make install
 
-Download the `.AppImage`, make it executable and run it:
-
-```bash
-chmod +x NightCrate_*.AppImage
+make dev      # Development servers, frontend on port 5173 and backend on 8000
+make start    # Build the frontend and serve the app on port 8765
 ```
 
-Some distributions need FUSE 2 (`libfuse2`) to run AppImages.
+On Intel Macs, source builds are untested. Install Xcode Command Line Tools
+(`xcode-select --install`), a Rust toolchain and OpenSSL. The locked version
+of `cryptography` needs a source build there.
 
-### Updates
+Camera raw support requires both `rawpy` and `exiv2`. Intel Macs lack a
+`rawpy` build. On Mac, `exiv2` requires macOS 14 or later. Linux source builds
+can use both libraries. If either is unavailable, raw support is disabled.
+Colour FITS and XISF still work.
 
-On first launch, NightCrate asks whether it may check GitHub once a day for a
-new version. You can change this in Admin.
+The built-in plate solver uses a separate star download. Alternatively, install
+[ASTAP](https://www.hnsky.org/astap.htm) and its star database.
 
-The check sends nothing about your images or workspaces. "Check now" in Admin
-and opening Admin's Catalogs section also contact GitHub, even when automatic
-checks are off.
+## Access and security
 
-A new version is installed only when you click "Install and restart".
-If it needs a newer system than yours (macOS 14 from v0.55.0), the notice
-says so instead of offering the install. NightCrate backs up the workspace
-before upgrading it. On Windows, if the
-installer itself fails after it starts, download the installer from the release
-page and run it.
+NightCrate trusts the local user. Its file browser can access files the app
+has permission to read. The installed app and `make start` allow other devices
+only after you enable access and pair each device. Forecasts, sky surveys,
+catalog downloads and update checks contact external services.
 
-On another device, the update notice tells you to install the update on the
-computer running NightCrate.
+Use `make dev-lan` only on a trusted private network. It exposes both
+development servers without pairing or authentication and allows cross-origin
+requests to the backend. Keep certificates and databases out of version control.
 
-### Where your data lives
+## Contributing
 
-Workspaces are the folders you chose. App settings, catalogs and caches live in
-the app-data folder:
-
-- macOS: `~/Library/Application Support/NightCrate`
-- Windows: `%LOCALAPPDATA%\NightCrate`
-- Linux: `~/.local/share/NightCrate`
-
-Logs live here:
-
-- macOS: `~/Library/Logs/NightCrate`
-- Windows: `%LOCALAPPDATA%\NightCrate\Logs`
-- Linux: `~/.local/state/NightCrate/log`
-
-Admin → App Info shows both folders. Uninstalling NightCrate leaves your
-workspaces and the app-data folder in place. NightCrate and a copy run from
-source share the app-data folder. Only one can run at a time.
-
-### Use NightCrate on other devices
-
-Phones, tablets and other computers at home can use NightCrate in their browser.
-It is off by default. Turn on "Allow other devices on my network" in Admin →
-Other devices. NightCrate then needs a restart. In the installed app, press
-"Restart now". From source (`make start`), stop NightCrate and start it again.
-
-Set up each device once:
-
-1. Press "Add a device", then scan the QR code. On another computer, type the
-   address shown instead.
-2. Follow the page's steps to trust NightCrate's certificate. Use Safari on an
-   iPhone or iPad. Android needs a screen lock. Firefox needs its own setting.
-3. Type the 6-character code shown on the computer. It works once, for 10
-   minutes.
-
-Paired devices can do everything except install updates, change Other devices,
-or pair and forget devices. Settings are shared, so a change on one device
-applies to all. "Forget" signs that device out at once.
-
-Devices using the computer's name keep working if your router gives the computer
-a new address. Devices using the number must pair again, but can skip the
-certificate steps. Optionally, reserve the computer's address in your router to
-avoid this.
-
-Your firewall may ask once whether NightCrate can accept connections. Allow it.
-On a Mac, it may ask again after an update.
-
-Set up devices on your own home network. On a shared or public network, someone
-could swap the certificate during setup.
-
-To start over, quit NightCrate and delete the `lan` folder inside the app-data
-folder. Every device must then be set up again.
-
-### Update signing
-
-If the project's update-signing key is ever lost, every installed copy will
-need the next installer downloaded by hand, once.
-
-## Run locally
-
-Prerequisites: Python 3.14, [uv](https://docs.astral.sh/uv/), Node 22.12+.
-[ASTAP](https://www.hnsky.org/astap.htm) is an optional alternative plate solver
-and uses its separately installed star database. Intel Macs also need Xcode
-Command Line Tools for source-built dependencies (`xcode-select --install`), and
-since v0.56.0 a Rust toolchain and OpenSSL, because `cryptography` publishes no
-Intel Mac build. Intel Macs aren't tested.
-Camera raw files need `rawpy` and `exiv2`, which publish no Intel Mac builds
-(`rawpy`) and need macOS 14 (`exiv2`). The Linux installed app has raw files off
-because Exiv2's Linux build bundles an OpenSSL whose licence conflicts with the
-GPL; running from source on Linux keeps them. Elsewhere NightCrate runs with raw
-files turned off when those libraries are unavailable; colour FITS and XISF subs
-still work.
-
-```bash
-make install    # install backend/frontend dependencies from the lockfiles
-make dev        # backend :8000, frontend :5173
-make start      # built frontend and production server :8765
-```
-
-`make start` builds the frontend and runs the production server at
-http://127.0.0.1:8765 without the Vite development server.
-
-The setup wizard creates or opens a workspace containing `nightcrate.db` and
-rendered `project_data/`. Source images remain in their original locations;
-copying a workspace does not copy that source library. Admin manages multiple
-workspaces and downloads the DSO catalogs. For built-in plate solving, Admin can
-download the stars once (1.14 GB; about 2–3.5 GB on disk, depending on whether
-the optional narrow-field index is built). Catalog updates keep your wishlist, project targets and
-solved-field objects; an object a catalog no longer lists stays in your records,
-marked "Not listed". Removing an optional catalog deletes the objects only it
-provides, except those on your wishlist or a project's targets, which stay
-marked "Not listed". The catalog choice applies to every workspace.
-
-Other commands: `make backend`, `make frontend`, `make test`, `make test-fast`,
-`make lint`, `make format`. Use `make dev BROWSER=none` to suppress browser launch
-or `make dev LOG=DEBUG` for diagnostic logs. On macOS, `make dev` opens Brave
-unless `BROWSER` names another browser; elsewhere it opens the default browser.
-Developer checks and conventions are in [CLAUDE.md](CLAUDE.md).
-
-## Stack
-
-Python/FastAPI/Pydantic, SQLite with raw SQL and yoyo migrations; React/TypeScript,
-Vite, MUI Community, Zustand, TanStack Query and D3. Astronomy and image work use
-astropy, numpy/scipy and sep. Optional mlx (Apple Silicon) or CuPy (CUDA) accelerates
-supported operations; numpy is the fallback. Platform paths support Mac, Windows
-and Linux.
-
-## Access model
-
-NightCrate trusts the person using the computer. It has no user accounts or
-passwords. The file browser can access paths permitted to the NightCrate process;
-this is not a publicly hosted service.
-
-The computer's own NightCrate window uses only `127.0.0.1`. Other devices are
-refused unless "Allow other devices on my network" is on and the device is
-paired. Normal `make dev` binds the backend to localhost and never allows other
-devices in. The installed app and `make start` can allow paired devices.
-
-`make dev-lan` still enables HTTPS tablet access on a trusted LAN. It exposes
-both development servers on the network without pairing, with permissive backend
-CORS. Do not use it on an untrusted or shared network. Vite uses
-`frontend/.certs/{cert,key}.pem` if available, otherwise a self-signed
-certificate. Never commit certificates or databases.
+See the [documentation index](docs/README.md) and [project guidance](CLAUDE.md).
+Run `make test` for backend tests and `npm run build` in `frontend/` to check
+the frontend. Report problems in [GitHub Issues](https://github.com/fbaptiste/nightcrate/issues).
 
 ## License
 

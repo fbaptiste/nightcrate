@@ -193,10 +193,10 @@ export default function HorizonEditorToolbar({
         value="smoothed"
         selected={smoothed}
         onChange={() => onSmoothedChange(!smoothed)}
-        aria-label="Preview as smooth spline"
+        aria-label="Hide points and lock editing"
       >
         <AutoGraphIcon fontSize="small" sx={{ mr: 0.5 }} />
-        Smooth
+        Hide points
       </ToggleButton>
 
       <ToggleButton

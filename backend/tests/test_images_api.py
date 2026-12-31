@@ -1,6 +1,7 @@
 """Tests for the image viewer API endpoints."""
 
 import hashlib
+import os
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,32 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from nightcrate.main import app
+
+
+def test_stats_keep_pixel_version_across_fits_replacement(tmp_path, monkeypatch):
+    from astropy.io import fits
+
+    from nightcrate.api import images
+
+    path = tmp_path / "image.fits"
+    replacement = tmp_path / "replacement.fits"
+    fits.writeto(path, np.full((32, 32), 100, dtype=np.uint16))
+    fits.writeto(replacement, np.full((32, 32), 200, dtype=np.uint16))
+    stamp = path.stat().st_mtime_ns + 1_000_000_000
+    os.utime(replacement, ns=(stamp, stamp))
+    load = images.load_resolved
+
+    def replace_after_load(*args, **kwargs):
+        image = load(*args, **kwargs)
+        replacement.replace(path)
+        return image
+
+    with monkeypatch.context() as patch:
+        patch.setattr(images, "load_resolved", replace_after_load)
+        first = images._compute_stats(path, "fits", 0, 0)
+    second = images._compute_stats(path, "fits", 0, 0)
+    assert first["channels"][0]["mean"] == 100
+    assert second["channels"][0]["mean"] == 200
 
 
 @pytest.fixture

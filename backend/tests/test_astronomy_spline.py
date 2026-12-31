@@ -177,8 +177,9 @@ def test_night_summary_exact_evaluation_counts(monkeypatch):
     )
 
     assert sun_call_sizes == [145]
-    assert 289 in moon_call_sizes
-    assert max(moon_call_sizes) <= 289
+    # Sunset to sunrise a minute apart, computed exactly at every tenth.
+    assert 79 in moon_call_sizes
+    assert max(moon_call_sizes) <= 123
 
 
 @pytest.mark.parametrize(

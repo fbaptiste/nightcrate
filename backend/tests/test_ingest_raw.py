@@ -251,8 +251,9 @@ def test_invalid_or_partial_header_dates_fall_through(header, meta, expected, so
 
 
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset is unavailable")
-def test_capture_time_uses_computer_zone_rules_for_capture_date(monkeypatch):
-    monkeypatch.setenv("TZ", "America/New_York")
+def test_capture_time_uses_computer_zone_rules_for_capture_date():
+    zone = pytest.MonkeyPatch()
+    zone.setenv("TZ", "America/New_York")
     time.tzset()
     try:
         assert ingest._coerce_date_obs(
@@ -266,7 +267,7 @@ def test_capture_time_uses_computer_zone_rules_for_capture_date(monkeypatch):
             None,
         ) == ("2026-07-16T02:00:00+00:00", "estimated_computer_zone")
     finally:
-        monkeypatch.undo()
+        zone.undo()
         time.tzset()
 
 

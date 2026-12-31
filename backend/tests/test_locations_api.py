@@ -410,6 +410,34 @@ async def test_update_coordinates_recomputes_geo_timezone(client):
 
 
 @pytest.mark.anyio
+async def test_saving_unmoved_location_keeps_corrected_geo_timezone(client):
+    """The form resends the position on every save; only a move looks the zone up again."""
+    loc = _make_location(name="Border", latitude=33.4484, longitude=-112.074)
+    created = (await client.post("/api/locations", json=loc)).json()
+    assert created["geo_timezone"] == "America/Phoenix"
+    url = f"/api/locations/{created['id']}"
+    await client.put(url, json={"geo_timezone": "America/Denver"})
+
+    unmoved = await client.put(url, json={**loc, "notes": "changed"})
+    assert unmoved.json()["geo_timezone"] == "America/Denver"
+    assert unmoved.json()["notes"] == "changed"
+
+    moved = await client.put(url, json={**loc, "latitude": 35.6762, "longitude": 139.6503})
+    assert moved.json()["geo_timezone"] == "Asia/Tokyo"
+
+
+@pytest.mark.anyio
+async def test_saving_unmoved_location_fills_missing_geo_timezone(client):
+    loc = _make_location(name="Older", latitude=33.4484, longitude=-112.074)
+    created = (await client.post("/api/locations", json=loc)).json()
+    async with get_db() as conn:
+        await conn.execute("UPDATE location SET geo_timezone = NULL WHERE id = ?", (created["id"],))
+        await conn.commit()
+    saved = await client.put(f"/api/locations/{created['id']}", json=loc)
+    assert saved.json()["geo_timezone"] == "America/Phoenix"
+
+
+@pytest.mark.anyio
 async def test_update_coordinates_preserves_display_timezone(client):
     """Changing coordinates should NOT change the user's display timezone."""
     loc = _make_location(

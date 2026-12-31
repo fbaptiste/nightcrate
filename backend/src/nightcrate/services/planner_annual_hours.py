@@ -322,11 +322,12 @@ def _compute_subrange(
 
     local_start = datetime(start_date.year, start_date.month, start_date.day, 12, 0, 0, tzinfo=tz)
     local_end = datetime(end_date.year, end_date.month, end_date.day, 12, 0, 0, tzinfo=tz)
-    total_seconds = (local_end - local_start).total_seconds()
+    start_utc = local_start.astimezone(UTC)
+    total_seconds = (local_end.astimezone(UTC) - start_utc).total_seconds()
     n_samples = int(total_seconds / 60.0 / _SAMPLE_MINUTES)
     n_days = (end_date - start_date).days
 
-    t0 = Time(local_start.astimezone(UTC))
+    t0 = Time(start_utc)
     offsets = TimeDelta(np.arange(n_samples, dtype=float) * _SAMPLE_SECONDS, format="sec")
     times = t0 + offsets
 
@@ -524,11 +525,11 @@ def _compute_subrange(
     # Midnight illumination for the response (one value per night).
     midnight_illum = np.zeros(n_days, dtype=float)
     if illum_pct is not None:
-        samples_per_day = 24 * 60 // _SAMPLE_MINUTES
-        midnight_offset = 12 * 60 // _SAMPLE_MINUTES
-        midnight_indices = np.arange(n_days) * samples_per_day + midnight_offset
-        valid_mid = midnight_indices < len(illum_pct)
-        midnight_illum[valid_mid] = illum_pct[midnight_indices[valid_mid]]
+        # A local noon-to-noon interval can span 23 or 25 elapsed hours.
+        for i in range(n_days):
+            midnight = datetime.combine(start_date + timedelta(days=i + 1), datetime.min.time(), tz)
+            elapsed = (midnight.astimezone(UTC) - start_utc).total_seconds()
+            midnight_illum[i] = np.interp(elapsed, offsets.sec, illum_pct)
 
     min_sep_per_day = np.full(n_days, np.inf)
     max_moon_alt_per_day = np.full(n_days, -np.inf)

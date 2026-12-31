@@ -217,6 +217,36 @@ def test_app_data_paths_are_resolved_at_call_time():
     assert not violations, "App-data paths bound at import time:\n" + "\n".join(violations)
 
 
+def test_undoing_every_patch_never_reaches_the_real_workspace(monkeypatch):
+    from platformdirs import user_data_dir
+
+    from nightcrate.core import app_config
+    from nightcrate.db import session
+
+    monkeypatch.undo()
+
+    real = Path(user_data_dir("NightCrate", appauthor=False)).resolve()
+    fallback = app_config.APP_DIR.resolve()
+    assert fallback != real
+    assert fallback.name.startswith("nightcrate-tests-")
+    assert app_config.CONFIG_PATH.parent == app_config.APP_DIR
+    assert app_config.load_config().active_db is None
+    assert session._db_path is None
+    path = session.active_db_path_or_none()
+    assert path is None or path.resolve().is_relative_to(fallback)
+
+
+def test_no_test_undoes_the_shared_monkeypatch():
+    needle = "monkeypatch" + ".undo()"
+    here = Path(__file__).resolve()
+    offenders = [
+        str(path.relative_to(here.parent))
+        for path in sorted(here.parent.rglob("*.py"))
+        if path != here and needle in path.read_text(encoding="utf-8")
+    ]
+    assert not offenders, "use `with monkeypatch.context()` instead: " + ", ".join(offenders)
+
+
 def test_cache_directories_follow_patched_app_dir(tmp_path: Path):
     from nightcrate.services import sky_tile_cache, thumbnails
 

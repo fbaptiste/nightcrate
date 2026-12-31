@@ -14,6 +14,24 @@ def client():
     return TestClient(app)
 
 
+@pytest.mark.parametrize("duplicate_positions", [False, True])
+async def test_partial_section_reorder_keeps_hidden_places(client, duplicate_positions):
+    url = "/api/planner/wishlist/sections"
+    a, b, c, d = [client.post(url, json={"name": name}).json()["id"] for name in "ABCD"]
+    if duplicate_positions:
+        async with get_db() as conn:
+            await conn.execute("UPDATE wishlist_section SET sort_order = 0")
+            await conn.commit()
+    response = client.put(f"{url}/reorder", json={"section_ids": [d, b]})
+    assert response.status_code == 200
+    assert [(row["id"], row["sort_order"]) for row in response.json()] == [
+        (a, 0),
+        (d, 1),
+        (c, 2),
+        (b, 3),
+    ]
+
+
 @pytest.fixture
 async def seed_dso_and_location():
     """Seed minimal DSO + location + horizon + rig data for wishlist tests."""
@@ -690,6 +708,32 @@ class TestPlans:
 
 
 class TestCascade:
+    def test_remove_rechecks_assignment_count(self, client, seed_dso_and_location):
+        ids = seed_dso_and_location
+        base = "/api/planner/wishlist"
+        favorite = f"{base}/favorites/{ids['m42_id']}"
+        client.post(f"{base}/favorites", json={"dso_id": ids["m42_id"]})
+        assert client.get(f"{base}/favorites/full").json()["items"][0]["plan_count"] == 0
+        created = client.post(
+            f"{base}/plans",
+            json={
+                "dso_id": ids["m42_id"],
+                "location_id": ids["location_id"],
+                "horizon_id": ids["horizon_id"],
+                "rig_id": ids["rig_id"],
+                "notes": "Keep this",
+                "date_ranges": [{"start_date": "2026-06-01", "end_date": "2026-08-31"}],
+            },
+        )
+        assert created.status_code == 201
+        assert client.delete(f"{favorite}?expected_plan_count=0").status_code == 409
+        item = client.get(f"{base}/favorites/full").json()["items"][0]
+        assert item["plan_count"] == 1
+        assert item["plans"][0]["notes"] == "Keep this"
+        assert item["plans"][0]["date_ranges"][0]["start_date"] == "2026-06-01"
+        assert client.delete(f"{favorite}?expected_plan_count=1").status_code == 204
+        assert client.get(f"{base}/plans").json()["total"] == 0
+
     def test_unfavorite_cascades_plans(self, client, seed_dso_and_location):
         ids = seed_dso_and_location
         client.post(

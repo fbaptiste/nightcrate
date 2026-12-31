@@ -78,6 +78,7 @@ export interface UncatalogedList {
 
 export interface CatalogFrame {
   id: number;
+  thumbnail_version: string | null;
   kind: string;
   frame_type: string | null;
   path: string | null;
@@ -215,6 +216,7 @@ export interface CatalogMastersPage {
 
 export interface CatalogOther {
   id: number;
+  thumbnail_version: string | null;
   kind: string;
   type_label: string;
   path: string | null;
@@ -295,8 +297,9 @@ export function setPrimaryFolder(
 export function removeFolder(
   projectId: number,
   folderId: number,
+  confirmed: boolean,
 ): Promise<void> {
-  return apiFetch<void>(`/projects/${projectId}/folders/${folderId}`, {
+  return apiFetch<void>(`/projects/${projectId}/folders/${folderId}?confirmed=${confirmed}`, {
     method: "DELETE",
   });
 }
@@ -516,8 +519,10 @@ export function fetchCatalogOthers(
 export function catalogThumbnailUrl(
   projectId: number,
   frameId: number,
+  version?: string | null,
 ): string {
-  return withWorkspaceId(`/api/projects/${projectId}/catalog/frames/${frameId}/thumbnail`);
+  const url = `/api/projects/${projectId}/catalog/frames/${frameId}/thumbnail`;
+  return withWorkspaceId(version ? `${url}?v=${encodeURIComponent(version)}` : url);
 }
 
 /** URL of a processed/master image's cached thumbnail. */

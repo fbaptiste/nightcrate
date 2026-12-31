@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import time
+from collections import Counter
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -42,7 +43,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 
-from nightcrate.api._common import bool_fields, get_or_404, row_to_dict
+from nightcrate.api._common import bool_fields, drain_on_cancel, get_or_404, row_to_dict
 from nightcrate.api.app_activity import admit_work
 from nightcrate.core import app_config, child_processes
 from nightcrate.core.compute import effective_worker_count
@@ -104,6 +105,7 @@ from nightcrate.services.ingest_scanner import (
     header_bearing,
     make_pool,
     parse_image_file,
+    path_content_hash,
     scan_directory,
 )
 from nightcrate.services.ingest_sessions import (
@@ -332,7 +334,7 @@ async def update_folder(project_id: int, folder_id: int, body: SourceFolderUpdat
 
 
 @router.delete("/{project_id}/folders/{folder_id}", status_code=204)
-async def remove_folder(project_id: int, folder_id: int) -> None:
+async def remove_folder(project_id: int, folder_id: int, confirmed: bool = True) -> None:
     """Unbind a source folder AND drop everything cataloged from under it.
 
     Cataloged files are matched by path prefix within this project (each project
@@ -342,6 +344,7 @@ async def remove_folder(project_id: int, folder_id: int) -> None:
     """
     async with get_db() as conn:
         await conn.execute("PRAGMA foreign_keys = ON")
+        await conn.execute("BEGIN IMMEDIATE")
         folder = await _get_folder_or_404(conn, project_id, folder_id)
         cursor = await conn.execute(
             "SELECT path FROM project_source_folder WHERE project_id = ? AND id != ?",
@@ -371,25 +374,22 @@ async def remove_folder(project_id: int, folder_id: int) -> None:
         # wrong, and in both the DELETE simply matched nothing — the folder went
         # away and its frames stayed behind, invisible to the orphan sweep.
         prefix = folder_prefix(folder["path"])
+        if not confirmed:
+            # The UI asks for an empty-only removal. Check under the same write
+            # lock as the deletion so a concurrent scan cannot bypass the prompt.
+            cursor = await conn.execute(
+                "SELECT 1 FROM file_location WHERE project_id = ? "
+                "AND substr(path, 1, length(?)) = ? LIMIT 1",
+                (project_id, prefix, prefix),
+            )
+            if await cursor.fetchone() or remove_uncataloged_ids:
+                raise HTTPException(status_code=409, detail={"code": "cataloged_folder"})
 
         await conn.execute(
             "DELETE FROM file_location WHERE project_id = ? AND substr(path, 1, length(?)) = ?",
             (project_id, prefix, prefix),
         )
-        # Orphan sweep: drop this project's subs/masters now lacking any file.
-        await conn.execute(
-            "DELETE FROM sub_frame WHERE project_id = ? "
-            "AND NOT EXISTS (SELECT 1 FROM file_location fl WHERE fl.sub_frame_id = sub_frame.id)",
-            (project_id,),
-        )
-        await conn.execute(
-            "DELETE FROM processed_image WHERE project_id = ? "
-            # Qualify the column — see the note in catalog_delete: a bare `id`
-            # binds to file_location.id and sweeps away every master.
-            "AND NOT EXISTS (SELECT 1 FROM file_location fl "
-            "WHERE fl.processed_image_id = processed_image.id)",
-            (project_id,),
-        )
+        await _sweep_orphan_images(conn, project_id)
         await conn.execute("DELETE FROM project_source_folder WHERE id = ?", (folder_id,))
         # A sub that survived via a file_location under another still-bound folder
         # may have been getting its rig from the folder just removed, so re-pick
@@ -401,6 +401,59 @@ async def remove_folder(project_id: int, folder_id: int) -> None:
             conn, project_id, tz_name=await project_geo_timezone(conn, project_id)
         )
         await conn.commit()
+
+
+async def _repair_legacy_links(conn, project_id: int) -> None:
+    """Resolve dual links only when category and hash identify exactly one image."""
+    await conn.execute(
+        "UPDATE file_location AS fl SET "
+        "sub_frame_id = CASE WHEN category = 'processed' THEN NULL ELSE sub_frame_id END, "
+        "processed_image_id = CASE WHEN category = 'sub_frame' "
+        "THEN NULL ELSE processed_image_id END "
+        "FROM sub_frame sf, processed_image pi "
+        "WHERE fl.project_id = ? AND sf.project_id = fl.project_id "
+        "AND pi.project_id = fl.project_id AND sf.id = fl.sub_frame_id "
+        "AND pi.id = fl.processed_image_id AND sf.content_hash != pi.content_hash "
+        "AND ((fl.category = 'processed' AND fl.file_hash = pi.content_hash) "
+        "OR (fl.category = 'sub_frame' AND fl.file_hash = sf.content_hash))",
+        (project_id,),
+    )
+
+
+def _location_owners(row) -> list[str]:
+    """Hashes of the images a location holds: one, or both if nothing tells them apart.
+
+    Must pick the same single owner as ``_repair_legacy_links``.
+    """
+    sub, master = row["sub_hash"], row["master_hash"]
+    if sub and master and sub != master:
+        if row["category"] == "processed" and row["file_hash"] == master:
+            return [master]
+        if row["category"] == "sub_frame" and row["file_hash"] == sub:
+            return [sub]
+    return [digest for digest in (sub, master) if digest]
+
+
+async def _sweep_orphan_images(conn, project_id: int) -> None:
+    """Only an absent location proves an orphan. Offline paths still count."""
+    # The legacy cover FK has no ON DELETE action. Setup stamps cascade and
+    # session events retain their records with a NULL related frame.
+    await conn.execute(
+        "UPDATE project SET cover_sub_frame_id = NULL WHERE id = ? "
+        "AND cover_sub_frame_id IS NOT NULL AND NOT EXISTS "
+        "(SELECT 1 FROM file_location fl WHERE fl.sub_frame_id = project.cover_sub_frame_id)",
+        (project_id,),
+    )
+    await conn.execute(
+        "DELETE FROM sub_frame WHERE project_id = ? AND NOT EXISTS "
+        "(SELECT 1 FROM file_location fl WHERE fl.sub_frame_id = sub_frame.id)",
+        (project_id,),
+    )
+    await conn.execute(
+        "DELETE FROM processed_image WHERE project_id = ? AND NOT EXISTS "
+        "(SELECT 1 FROM file_location fl WHERE fl.processed_image_id = processed_image.id)",
+        (project_id,),
+    )
 
 
 async def _get_folder_or_404(conn, project_id: int, folder_id: int) -> dict:
@@ -494,16 +547,78 @@ async def _run_ingest(project_id: int, folders: list[str], workspace: str) -> In
             # worker processes linger (which would wedge `uvicorn --reload` restarts).
             # n_workers == 1 → parse inline, no pool at all.
             pool = None
+            committed = None
             with ExitStack() as stack:
                 try:
                     pool = make_pool(n_workers) if n_workers > 1 else None
                     if pool is not None:
                         stack.enter_context(child_processes.registered_pool(pool))
+                    # A later folder can contain the original under a new name.
+                    # Keep only changed paths' metadata beyond their folder.
+                    cursor = await conn.execute(
+                        "SELECT fl.path, fl.category, fl.file_hash, sf.id, sf.frame_type, "
+                        "sf.content_hash AS sub_hash, pi.content_hash AS master_hash "
+                        "FROM file_location fl "
+                        "LEFT JOIN sub_frame sf ON sf.id = fl.sub_frame_id "
+                        "LEFT JOIN processed_image pi ON pi.id = fl.processed_image_id "
+                        "WHERE fl.project_id = ? AND (sf.id IS NOT NULL OR pi.id IS NOT NULL)",
+                        (project_id,),
+                    )
+                    rows = await cursor.fetchall()
+                    owners = {row["path"]: _location_owners(row) for row in rows}
+                    previous = {path: digests[0] for path, digests in owners.items()}
+                    dark_flats = {row["id"] for row in rows if row["frame_type"] == "dark_flat"}
+                    dual = {row["path"] for row in rows if row["sub_hash"] and row["master_hash"]}
+                    del rows
+                    locations = Counter(digest for digests in owners.values() for digest in digests)
+                    seen: set[str] = set()
+                    changed: dict[str, tuple[str, dict]] = {}
                     for folder in folders:
-                        await _ingest_folder(
-                            conn, project_id, run_id, folder, pool, errors, counters, tz_name
+                        parsed = await _ingest_folder(
+                            conn,
+                            project_id,
+                            run_id,
+                            folder,
+                            pool,
+                            errors,
+                            counters,
+                            tz_name,
+                            previous,
+                            dual,
                         )
-                    await _reclassify_dark_flats(conn, project_id)
+                        for result in parsed:
+                            digest = result.get("content_hash")
+                            if digest and not result.get("error"):
+                                seen.add(digest)
+                                path = result["path"]
+                                # A file still being copied must not replace the
+                                # exposure it overwrites, or clear its measurements.
+                                # The scan after the copy finishes does that.
+                                if result.get("warnings") and path in previous:
+                                    continue
+                                if path in dual or previous.get(path, digest) != digest:
+                                    changed[path] = (folder, result)
+                    committed = counters.copy()
+                    # Unlinking and the sweep must land together: a cancelled scan
+                    # would otherwise leave a counted light with no file.
+                    await conn.execute("BEGIN IMMEDIATE")
+                    await _repair_legacy_links(conn, project_id)
+                    for path, (folder, result) in changed.items():
+                        old_hash = previous[path]
+                        if (
+                            len(owners[path]) == 1
+                            and locations[old_hash] == 1
+                            and old_hash not in seen
+                        ):
+                            result["replaces"] = old_hash
+                        failure = await _save_file(
+                            conn, project_id, run_id, result, counters, tz_name, folder
+                        )
+                        if failure:
+                            errors.append(failure)
+                            await _record_uncataloged(conn, project_id, run_id, failure)
+                    await _sweep_orphan_images(conn, project_id)
+                    await _reclassify_dark_flats(conn, project_id, dark_flats)
                     # Rig + session are assigned in one post-pass rather than per file: a
                     # frame's rig depends on which bound folder *innermost* contains it,
                     # which isn't known until every folder is on the table. The pass also
@@ -523,6 +638,8 @@ async def _run_ingest(project_id: int, folders: list[str], workspace: str) -> In
                     status = "failed"
                     await conn.rollback()
                 finally:
+                    if status != "completed" and committed is not None:
+                        counters.update(committed)
                     if pool is not None:
                         pool.shutdown(wait=True, cancel_futures=True)
 
@@ -602,27 +719,18 @@ async def _run_ingest(project_id: int, folders: list[str], workspace: str) -> In
 
 async def _to_thread_and_drain_on_cancel(function, /, *args):
     """Run synchronous work without letting cancellation outlive its thread."""
-    thread_task = asyncio.create_task(asyncio.to_thread(function, *args))
-    cancelled: asyncio.CancelledError | None = None
-    while not thread_task.done():
-        try:
-            await asyncio.shield(thread_task)
-        except asyncio.CancelledError as exc:
-            cancelled = exc
-        except BaseException:
-            if cancelled is None:
-                raise
-    if cancelled is not None:
-        if not thread_task.cancelled():
-            thread_task.exception()
-        raise cancelled
-    return thread_task.result()
+    return await drain_on_cancel(asyncio.create_task(asyncio.to_thread(function, *args)))
 
 
 def _first_error(errors: list[dict]) -> str | None:
+    """The first three problems, so one bad file doesn't hide the others."""
     if not errors:
         return None
-    first = errors[0]
+    text = "; ".join(_error_text(error).rstrip(".") for error in errors[:3])
+    return f"{text}; and {len(errors) - 3} more" if len(errors) > 3 else text
+
+
+def _error_text(first: dict) -> str:
     if not first.get("path"):
         return first["error"]
     path = first["path"]
@@ -634,8 +742,8 @@ def _first_error(errors: list[dict]) -> str | None:
 
 
 async def _ingest_folder(
-    conn, project_id, run_id, folder, pool, errors, counters, geo_tz: str | None
-) -> None:
+    conn, project_id, run_id, folder, pool, errors, counters, geo_tz: str | None, previous, dual
+) -> list[dict]:
     ingest_progress.folder(folder)
     ingest_progress.stage("listing")
     report = await _to_thread_and_drain_on_cancel(scan_directory, folder)
@@ -647,6 +755,7 @@ async def _ingest_folder(
     counters_before = counters.copy()
     errors_before = len(errors)
     failures: list[dict] = []
+    commit: asyncio.Task | None = None
     try:
         await conn.execute("BEGIN")
         counters["scanned"] += len(report.entries)
@@ -660,19 +769,15 @@ async def _ingest_folder(
                 errors.append({"path": result["path"], "error": result["error"]})
                 failures.append(result)
                 continue
-            file_counters = counters.copy()
-            await conn.execute("SAVEPOINT ingest_file")
-            try:
-                await _persist_parsed(conn, project_id, run_id, result, counters, geo_tz, folder)
-            except Exception as exc:  # noqa: BLE001 - keep the other files in this folder
-                await conn.execute("ROLLBACK TO ingest_file")
-                await conn.execute("RELEASE ingest_file")
-                counters.update(file_counters)
-                message = f"{type(exc).__name__}: {exc}"
-                errors.append({"path": result["path"], "error": message})
-                failures.append({"path": result["path"], "error": message, "reason": "unreadable"})
-            else:
-                await conn.execute("RELEASE ingest_file")
+            path = result["path"]
+            errors.extend({"path": path, "error": msg} for msg in result.get("warnings", []))
+            digest = result.get("content_hash")
+            if path in dual or previous.get(path, digest) != digest:
+                continue
+            failure = await _save_file(conn, project_id, run_id, result, counters, geo_tz, folder)
+            if failure:
+                errors.append(failure)
+                failures.append(failure)
 
         if report.root_error is not None:
             errors.append({"path": folder, "error": f"couldn't be read — {report.root_error}"})
@@ -695,11 +800,47 @@ async def _ingest_folder(
                 [path for path, _ in report.unlisted_dirs],
                 report.skipped_dirs,
             )
-        await conn.commit()
+        # Keep offline locations for later, but prefer a copy verified by this scan.
+        listed = {entry.path for entry in report.entries}
+        excluded = [*report.skipped_dirs, *(path for path, _ in report.unlisted_dirs)]
+        unreadable = {path for path, _ in report.unreadable_files}
+        unreadable.update(failure["path"] for failure in failures)
+        unavailable = [
+            (
+                "unreadable" if report.root_error or path in unreadable else "missing",
+                project_id,
+                path,
+            )
+            for path in previous
+            if (path not in listed or path in unreadable)
+            and _folder_can_retry_path(folder, path)
+            and not any(_path_is_under(path, directory) for directory in excluded)
+        ]
+        # Different contents than cataloged. A save that links the new ones resets this.
+        unavailable.extend(
+            ("hash_mismatch", project_id, result["path"])
+            for result in parsed
+            if not result.get("error")
+            and previous.get(result["path"], result["content_hash"]) != result["content_hash"]
+        )
+        if unavailable:
+            await conn.executemany(
+                "UPDATE file_location SET last_verified_status = ?, "
+                "last_verified_at = datetime('now') "
+                "WHERE project_id = ? AND path = ?",
+                unavailable,
+            )
+        # Once queued, the commit lands even if this scan is cancelled. Wait for
+        # it, so the run reports what was really saved.
+        commit = asyncio.create_task(conn.commit())
+        await drain_on_cancel(commit)
+        return parsed
     except asyncio.CancelledError:
-        counters.clear()
-        counters.update(counters_before)
-        del errors[errors_before:]
+        saved = commit and not commit.cancelled() and commit.exception() is None
+        if not saved:
+            counters.clear()
+            counters.update(counters_before)
+            del errors[errors_before:]
         raise
     except Exception as exc:  # noqa: BLE001 - the folder is the atomic unit
         await conn.rollback()
@@ -712,6 +853,25 @@ async def _ingest_folder(
                 "error": f"scan results couldn't be saved — {type(exc).__name__}: {exc}",
             }
         )
+        return []
+
+
+async def _save_file(conn, project_id, run_id, result, counters, geo_tz, folder) -> dict | None:
+    file_counters = counters.copy()
+    await conn.execute("SAVEPOINT ingest_file")
+    try:
+        await _persist_parsed(conn, project_id, run_id, result, counters, geo_tz, folder)
+    except Exception as exc:  # noqa: BLE001 - keep the other files
+        await conn.execute("ROLLBACK TO ingest_file")
+        counters.update(file_counters)
+        return {
+            "path": result["path"],
+            "error": f"{type(exc).__name__}: {exc}",
+            "reason": "unreadable",
+        }
+    finally:
+        await conn.execute("RELEASE ingest_file")
+    return None
 
 
 def _path_is_covered(path: str, folder: str) -> bool:
@@ -763,8 +923,12 @@ async def _reconcile_uncataloged(
             delete_ids,
         )
     for failure in failures:
-        await conn.execute(
-            """
+        await _record_uncataloged(conn, project_id, run_id, failure)
+
+
+async def _record_uncataloged(conn, project_id, run_id, failure):
+    await conn.execute(
+        """
             INSERT INTO uncataloged_file (project_id, path, reason, message, run_id)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(project_id, path) DO UPDATE SET
@@ -773,14 +937,14 @@ async def _reconcile_uncataloged(
                 run_id = excluded.run_id,
                 detected_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
             """,
-            (
-                project_id,
-                failure["path"],
-                failure.get("reason", "unreadable"),
-                failure["error"],
-                run_id,
-            ),
-        )
+        (
+            project_id,
+            failure["path"],
+            failure.get("reason", "unreadable"),
+            failure["error"],
+            run_id,
+        ),
+    )
 
 
 async def _parse_in_pool(entries, pool) -> list[dict]:
@@ -867,6 +1031,42 @@ async def _persist_parsed(
     await _link_file_location(conn, project_id, result, "sub_frame", sub_id)
 
 
+async def _image_id(conn, project_id, result, table: str) -> tuple[int | None, bool]:
+    """Prefer the incoming hash. Recheck sole ownership under the write lock."""
+    cursor = await conn.execute(
+        f"SELECT id FROM {table} WHERE project_id = ? AND content_hash = ?",  # nosec B608
+        (project_id, result["content_hash"]),
+    )
+    existing = await cursor.fetchone()
+    if existing or "replaces" not in result:
+        return (existing["id"] if existing else None), False
+
+    # table is one of two internal literals. Check the image hash too, since
+    # an overlapping folder or a concurrent edit can change a location.
+    cursor = await conn.execute(
+        f"SELECT image.id FROM {table} image "  # nosec B608
+        f"JOIN file_location fl ON fl.{table}_id = image.id "
+        "WHERE image.project_id = ? AND image.content_hash = ? "
+        "AND fl.project_id = ? AND fl.path = ? "
+        f"AND NOT EXISTS (SELECT 1 FROM file_location other WHERE other.{table}_id = image.id "
+        "AND other.id != fl.id)",
+        (project_id, result["replaces"], project_id, result["path"]),
+    )
+    old = await cursor.fetchone()
+    return (old["id"], True) if old else (None, False)
+
+
+_STAR_RESULTS = (
+    "hfr",
+    "star_count",
+    "snr_estimate",
+    "quality_analyzed_at",
+    "quality_status",
+    "quality_error",
+)
+_CLEAR_STAR_RESULTS = ", ".join(f"{field} = NULL" for field in _STAR_RESULTS)
+
+
 async def _upsert_sub_frame(
     conn,
     project_id,
@@ -880,11 +1080,7 @@ async def _upsert_sub_frame(
     date_obs_source,
 ) -> tuple[int, bool]:
     content_hash = result["content_hash"]
-    cursor = await conn.execute(
-        "SELECT id FROM sub_frame WHERE project_id = ? AND content_hash = ?",
-        (project_id, content_hash),
-    )
-    existing = await cursor.fetchone()
+    existing, replacing = await _image_id(conn, project_id, result, "sub_frame")
 
     # Filters only matter for lights and flats. Darks / dark-flats / bias are
     # filterless by definition (calibration darks are never matched on filter),
@@ -929,6 +1125,25 @@ async def _upsert_sub_frame(
         )
         return cursor.lastrowid, True
 
+    if replacing:
+        cols.update(
+            content_hash=content_hash,
+            median_adu=None,
+            background_adu=None,
+            quality_method=None,
+            quality_units=None,
+        )
+        cols.update(dict.fromkeys(_STAR_RESULTS))
+    else:
+        # A header dark may still be a dark-flat. Compare those types after
+        # the exposure pass so an unchanged rescan keeps its measurements.
+        await conn.execute(
+            f"UPDATE sub_frame SET {_CLEAR_STAR_RESULTS} "  # nosec B608 - fixed column names
+            "WHERE id = ? AND frame_type_source = 'auto' AND frame_type != ? "
+            "AND NOT (frame_type = 'dark_flat' AND ? = 'dark')",
+            (existing, frame_type, frame_type),
+        )
+
     # Re-scan must never clobber a hand correction (migration 0043): frame_type
     # keeps its stored value while frame_type_source = 'user'.
     #
@@ -950,8 +1165,10 @@ async def _upsert_sub_frame(
         "filter_name_source = 'user' THEN filter_name_hint WHEN "
         "(CASE WHEN frame_type_source = 'user' THEN frame_type ELSE ? END) "
         "IN ('light', 'flat') THEN ? ELSE NULL END WHERE id = ?",
-        (*cols.values(), frame_type, raw_hint, existing["id"]),
+        (*cols.values(), frame_type, raw_hint, existing),
     )
+    if replacing:
+        return existing, False
     if _legacy_quality_unchanged(result, raw_header):
         await conn.execute(
             "UPDATE sub_frame SET quality_units = 'adu' WHERE id = ? "
@@ -959,7 +1176,7 @@ async def _upsert_sub_frame(
             "OR median_adu IS NOT NULL OR background_adu IS NOT NULL "
             "OR snr_estimate IS NOT NULL OR quality_analyzed_at IS NOT NULL "
             "OR quality_status IS NOT NULL OR quality_error IS NOT NULL)",
-            (existing["id"],),
+            (existing,),
         )
     else:
         await conn.execute(
@@ -971,9 +1188,9 @@ async def _upsert_sub_frame(
             "OR background_adu IS NOT NULL OR snr_estimate IS NOT NULL "
             "OR quality_analyzed_at IS NOT NULL OR quality_status IS NOT NULL "
             "OR quality_error IS NOT NULL)",
-            (existing["id"],),
+            (existing,),
         )
-    return existing["id"], False
+    return existing, False
 
 
 async def _upsert_processed(
@@ -988,11 +1205,7 @@ async def _upsert_processed(
     counters,
 ) -> None:
     content_hash = result["content_hash"]
-    cursor = await conn.execute(
-        "SELECT id FROM processed_image WHERE project_id = ? AND content_hash = ?",
-        (project_id, content_hash),
-    )
-    existing = await cursor.fetchone()
+    existing, replacing = await _image_id(conn, project_id, result, "processed_image")
     # Masters carry no equipment identification, so the bandpass parsed from the
     # FILTER keyword (e.g. "Ha") is the filter the Masters tab shows. Only
     # lights/flats carry a filter; darks/bias stay NULL.
@@ -1017,8 +1230,6 @@ async def _upsert_processed(
         "ingestion_run_id": run_id,
     }
     if existing is None:
-        # project_id + content_hash are identity (per-project); set on INSERT only,
-        # never re-assigned on UPDATE — mirrors _upsert_sub_frame.
         cols["project_id"] = project_id
         cols["content_hash"] = content_hash
         names = ", ".join(cols)
@@ -1030,12 +1241,14 @@ async def _upsert_processed(
         pid = cursor.lastrowid
         counters["inserted"] += 1
     else:
+        if replacing:
+            cols["content_hash"] = content_hash
         set_clause = ", ".join(f"{k} = ?" for k in cols)
         await conn.execute(
             f"UPDATE processed_image SET {set_clause} WHERE id = ?",  # nosec B608 - column names from fixed internal dict, not user input
-            (*cols.values(), existing["id"]),
+            (*cols.values(), existing),
         )
-        pid = existing["id"]
+        pid = existing
         counters["updated"] += 1
     await _link_file_location(conn, project_id, result, "processed", pid)
 
@@ -1045,10 +1258,13 @@ async def _link_file_location(conn, project_id, result, category, entity_id) -> 
     col = "sub_frame_id" if category == "sub_frame" else "processed_image_id"
     await conn.execute(
         "INSERT INTO file_location "  # nosec B608 - col is a fixed literal, not user input
-        f"(project_id, path, category, {col}, file_hash, size_bytes, mtime) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?) "
+        f"(project_id, path, category, {col}, file_hash, size_bytes, mtime, "
+        "last_verified_status, last_verified_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 'ok', datetime('now')) "
         "ON CONFLICT(project_id, path) DO UPDATE SET category = excluded.category, "
-        f"{col} = excluded.{col}, file_hash = excluded.file_hash, "
+        "last_verified_status = 'ok', last_verified_at = excluded.last_verified_at, "
+        "sub_frame_id = excluded.sub_frame_id, processed_image_id = excluded.processed_image_id, "
+        "file_hash = excluded.file_hash, "
         "size_bytes = excluded.size_bytes, mtime = excluded.mtime",
         (
             project_id,
@@ -1072,7 +1288,7 @@ async def _upsert_plain_location(conn, project_id, entry) -> None:
     )
 
 
-async def _reclassify_dark_flats(conn, project_id: int) -> None:
+async def _reclassify_dark_flats(conn, project_id: int, previous_dark_flats: set[int]) -> None:
     """Promote ``dark`` frames that are actually dark-flats to ``dark_flat``.
 
     Capture software (notably ASIAir) labels dark-flats just ``IMAGETYP=DARK`` —
@@ -1108,6 +1324,25 @@ async def _reclassify_dark_flats(conn, project_id: int) -> None:
         "                                   AND sf.exposure_seconds * 1.25)"
         ")",
         (project_id, project_id, project_id),
+    )
+    # Compare the final classification with the pre-scan type. A header dark
+    # promoted back to dark-flat has the same effective type as before.
+    cursor = await conn.execute(
+        "SELECT id, frame_type FROM sub_frame WHERE project_id = ? "
+        "AND frame_type_source = 'auto' AND frame_type IN ('dark', 'dark_flat') "
+        "AND (quality_analyzed_at IS NOT NULL OR quality_status IS NOT NULL "
+        "OR quality_error IS NOT NULL OR hfr IS NOT NULL OR star_count IS NOT NULL "
+        "OR snr_estimate IS NOT NULL)",
+        (project_id,),
+    )
+    changed = [
+        (row["id"],)
+        for row in await cursor.fetchall()
+        if (row["id"] in previous_dark_flats) != (row["frame_type"] == "dark_flat")
+    ]
+    await conn.executemany(
+        f"UPDATE sub_frame SET {_CLEAR_STAR_RESULTS} WHERE id = ?",  # nosec B608 - fixed columns
+        changed,
     )
 
 
@@ -1307,20 +1542,7 @@ async def catalog_delete(project_id: int, body: CatalogDeleteRequest) -> Catalog
                 (project_id, *body.file_ids),
             )
             result.files = cursor.rowcount
-            # A plain-file delete can strand the sub/master it belonged to.
-            await conn.execute(
-                "DELETE FROM sub_frame WHERE project_id = ? AND NOT EXISTS "
-                "(SELECT 1 FROM file_location fl WHERE fl.sub_frame_id = sub_frame.id)",
-                (project_id,),
-            )
-            await conn.execute(
-                "DELETE FROM processed_image WHERE project_id = ? AND NOT EXISTS "
-                # Qualify the column: a bare `id` binds to file_location.id, which
-                # makes the subquery uncorrelated and deletes EVERY master.
-                "(SELECT 1 FROM file_location fl "
-                "WHERE fl.processed_image_id = processed_image.id)",
-                (project_id,),
-            )
+            await _sweep_orphan_images(conn, project_id)
 
         # Removing frames can empty a session and can change which folder a
         # surviving frame's rig comes from, so let the single owner settle all three.
@@ -1341,6 +1563,22 @@ async def catalog_delete(project_id: int, body: CatalogDeleteRequest) -> Catalog
         result.files,
     )
     return result
+
+
+# Prefer a verified copy, then an unverified legacy location, then an offline
+# one. Use the same row for path and size, including on paginated listings.
+_LOCATION_ORDER = (
+    "CASE WHEN last_verified_status = 'ok' THEN 0 "
+    "WHEN last_verified_status IS NULL THEN 1 ELSE 2 END, id"
+)
+_FRAME_LOCATION = (
+    "LEFT JOIN file_location fl ON fl.id = (SELECT id FROM file_location "  # nosec B608 - constant order
+    f"WHERE sub_frame_id = sf.id ORDER BY {_LOCATION_ORDER} LIMIT 1) "
+)
+_MASTER_LOCATION = (
+    "LEFT JOIN file_location fl ON fl.id = (SELECT id FROM file_location "  # nosec B608 - constant order
+    f"WHERE processed_image_id = pi.id ORDER BY {_LOCATION_ORDER} LIMIT 1) "
+)
 
 
 # ── Frame quality analysis (v0.41.3) ──────────────────────────────────────────
@@ -1407,7 +1645,7 @@ async def catalog_analyze_pending(
         )
         cursor = await conn.execute(
             "SELECT sf.id FROM sub_frame sf "
-            "LEFT JOIN file_location fl ON fl.sub_frame_id = sf.id "
+            f"{_FRAME_LOCATION}"
             # nosec B608 - clauses are fixed literals; values are parameterized
             f"WHERE sf.project_id = ?{scope}{pending_clause} "
             "GROUP BY sf.id ORDER BY fl.path, sf.date_obs_utc, sf.id",
@@ -1492,9 +1730,12 @@ async def _run_analyze(project_id: int, body: QualityAnalyzeRequest) -> QualityA
         await get_or_404(conn, "project", project_id, "Project")
         placeholders = ",".join("?" * len(body.frame_ids))
         cursor = await conn.execute(
-            "SELECT sf.id, sf.frame_type, sf.quality_analyzed_at, MIN(fl.path) AS path "
+            "SELECT sf.id, sf.content_hash, sf.frame_type, sf.quality_analyzed_at, "  # nosec B608
+            "fl.path, sf.median_adu, sf.background_adu, sf.hfr, sf.star_count, sf.snr_estimate, "
+            "(SELECT json_group_array(path) FROM (SELECT path FROM file_location "
+            f"WHERE sub_frame_id = sf.id ORDER BY {_LOCATION_ORDER})) AS paths "
             "FROM sub_frame sf "
-            "LEFT JOIN file_location fl ON fl.sub_frame_id = sf.id "
+            f"{_FRAME_LOCATION}"
             # nosec B608 - only the id placeholder count is interpolated
             f"WHERE sf.project_id = ? AND sf.id IN ({placeholders}) "
             "GROUP BY sf.id",
@@ -1510,21 +1751,28 @@ async def _run_analyze(project_id: int, body: QualityAnalyzeRequest) -> QualityA
             if not row["path"]:
                 # Cataloged with no file_location row — nothing to open. Mark it so
                 # it leaves the queue instead of coming back every run.
-                await _write_quality(conn, row["id"], None, "unreadable", "No file path on record")
-                result.unreadable += 1
+                if await _write_quality(conn, row, None, "unreadable", "No file path on record"):
+                    result.unreadable += 1
+                    if len(result.errors) < 20:
+                        result.errors.append(f"Frame {row['id']}: No file path on record")
+                else:
+                    result.skipped += 1
                 continue
             todo.append(row)
 
         if todo:
             parsed = await _analyze_in_pool(todo, n_workers)
             for row, out in zip(todo, parsed, strict=True):
-                if out.get("error"):
-                    await _write_quality(conn, row["id"], None, "unreadable", out["error"])
+                error = out.get("error")
+                status = "unreadable" if error else out["status"]
+                if not await _write_quality(conn, row, None if error else out, status, error):
+                    result.skipped += 1
+                    continue
+                if error:
                     result.unreadable += 1
                     if len(result.errors) < 20:
-                        result.errors.append(f"{row['path']}: {out['error']}")
+                        result.errors.append(f"{out['path']}: {out['error']}")
                     continue
-                await _write_quality(conn, row["id"], out, out["status"], None)
                 if out["status"] == "no_stars":
                     result.no_stars += 1
                 result.analyzed += 1
@@ -1550,39 +1798,86 @@ async def _analyze_in_pool(todo: list[dict], n_workers: int) -> list[dict]:
     processes alive that wedge ``uvicorn --reload`` (CLAUDE.md). A single frame
     or a single-core setting parses inline, skipping the IPC entirely.
     """
-    args = [(row["path"], wants_stars(row["frame_type"])) for row in todo]
+    args = [
+        (json.loads(row["paths"]), row["content_hash"], wants_stars(row["frame_type"]))
+        for row in todo
+    ]
     if n_workers <= 1 or len(args) == 1:
-        return [analyze_frame_file(p, s) for p, s in args]
+        return [_analyze_copies(*item) for item in args]
     pool = make_pool(n_workers)
     with child_processes.registered_pool(pool):
         try:
             loop = asyncio.get_running_loop()
-            futures = [loop.run_in_executor(pool, analyze_frame_file, p, s) for p, s in args]
+            futures = [loop.run_in_executor(pool, _analyze_copies, *item) for item in args]
             return list(await asyncio.gather(*futures))
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
 
 
+def _file_state(path: str) -> tuple[int, int, int, int]:
+    """Identify the file on disk that holds ``path``: itself, or its archive."""
+    info = Path(path.split("::", 1)[0]).stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _analyze_copies(paths: list[str], content_hash: str, with_stars: bool) -> dict:
+    """Measure the first copy that still holds this frame.
+
+    A recorded path may since have been given to another file, so check the
+    contents before measuring them as this frame's.
+    """
+    first_error = None
+    for path in paths:
+        changed = {"path": path, "error": "The file has changed. Re-scan its folder."}
+        try:
+            # A sync could swap the file between the two reads.
+            before = _file_state(path)
+            if path_content_hash(path) == content_hash:
+                result = analyze_frame_file(path, with_stars)
+                if not result.get("error") and _file_state(path) != before:
+                    result = changed
+            else:
+                result = changed
+        except Exception as exc:  # noqa: BLE001 - try the other copies
+            result = {"path": path, "error": f"{type(exc).__name__}: {exc}"}
+        if not result.get("error"):
+            return result
+        if first_error is None:
+            first_error = result
+    return first_error or {"path": "", "error": "No file path on record"}
+
+
 async def _write_quality(
     conn,
-    frame_id: int,
+    frame: dict,
     out: dict | None,
     status: str,
     error: str | None,
-) -> None:
-    """Persist one frame's outcome. A failure clears any stale metric values.
+) -> bool:
+    """Persist one frame's outcome, retaining previous measurements on read failure.
 
     ``updated_at`` is set explicitly on purpose. ``trg_sub_frame_updated_at`` fires
     only ``WHEN NEW.updated_at = OLD.updated_at``, so writing it here suppresses the
     trigger's second, recursive UPDATE — one statement per frame instead of two,
     over a pass that touches thousands of rows. Don't "simplify" it away.
     """
-    await conn.execute(
+    if error and any(
+        frame[key] is not None
+        for key in ("median_adu", "background_adu", "hfr", "star_count", "snr_estimate")
+    ):
+        cursor = await conn.execute(
+            "SELECT 1 FROM sub_frame WHERE id = ? AND content_hash = ? AND frame_type = ?",
+            (frame["id"], frame["content_hash"], frame["frame_type"]),
+        )
+        return await cursor.fetchone() is not None
+
+    # A scan or correction can change the pixels or star analysis scope mid-batch.
+    cursor = await conn.execute(
         "UPDATE sub_frame SET hfr = ?, star_count = ?, median_adu = ?, "
         "background_adu = ?, snr_estimate = ?, quality_status = ?, "
         "quality_error = ?, quality_method = 2, quality_units = ?, "
         "quality_analyzed_at = datetime('now'), "
-        "updated_at = datetime('now') WHERE id = ?",
+        "updated_at = datetime('now') WHERE id = ? AND content_hash = ? AND frame_type = ?",
         (
             out["hfr"] if out else None,
             out["star_count"] if out else None,
@@ -1592,9 +1887,12 @@ async def _write_quality(
             status,
             error,
             out.get("quality_units") if out else None,
-            frame_id,
+            frame["id"],
+            frame["content_hash"],
+            frame["frame_type"],
         ),
     )
+    return cursor.rowcount == 1
 
 
 def _require_correction(body: FrameCorrection) -> None:
@@ -1663,6 +1961,9 @@ async def _apply_correction(conn, project_id: int, frame_id: int, body: FrameCor
             raise HTTPException(status_code=422, detail="frame_type cannot be null")
         updates["frame_type"] = body.frame_type
         updates["frame_type_source"] = "user"
+        if body.frame_type != frame["frame_type"]:
+            # Median and background still apply, but star analysis depends on type.
+            updates.update(dict.fromkeys(_STAR_RESULTS))
         # filter_name_hint follows the corrected type in BOTH directions: a frame
         # corrected to a calibration type loses it (only lights and flats carry a
         # filter), and one corrected back to light/flat gets the header's FILTER
@@ -1782,12 +2083,12 @@ async def catalog_masters(
             (project_id,),
         )
         cursor = await conn.execute(
-            "SELECT pi.id, pi.image_kind, pi.frame_type, pi.line_name, "
+            "SELECT pi.id, pi.image_kind, pi.frame_type, pi.line_name, "  # nosec B608 - fixed location join
             "pi.ncombine, pi.total_exposure_seconds, "
             "pi.image_width, pi.image_height, pi.date_obs_utc, "
             "fl.path AS path, fl.size_bytes AS file_size_bytes "
             "FROM processed_image pi "
-            "LEFT JOIN file_location fl ON fl.processed_image_id = pi.id "
+            f"{_MASTER_LOCATION}"
             "WHERE pi.project_id = ? "
             "GROUP BY pi.id ORDER BY fl.path, pi.id LIMIT ? OFFSET ?",
             (project_id, limit, offset),
@@ -1834,9 +2135,9 @@ async def catalog_others(
         )
         unknown_rows = await (
             await conn.execute(
-                "SELECT sf.id, sf.date_obs_utc, fl.path AS path "
+                "SELECT sf.id, sf.content_hash, sf.date_obs_utc, fl.path AS path "  # nosec B608 - fixed location join
                 "FROM sub_frame sf "
-                "LEFT JOIN file_location fl ON fl.sub_frame_id = sf.id "
+                f"{_FRAME_LOCATION}"
                 "WHERE sf.project_id = ? AND sf.frame_type = 'unknown' "
                 "GROUP BY sf.id ORDER BY sf.id",
                 (project_id,),
@@ -1848,6 +2149,7 @@ async def catalog_others(
     items += [
         CatalogOther(
             id=d["id"],
+            thumbnail_version=d["content_hash"],
             kind="sub_frame",
             type_label="Unknown frame",
             path=d.get("path"),
@@ -1899,11 +2201,11 @@ async def catalog_frame_thumbnail(project_id: int, frame_id: int):
     """Small auto-stretched JPEG preview for one cataloged sub frame."""
     async with get_db() as conn:
         cursor = await conn.execute(
-            "SELECT sf.content_hash, fl.path AS path "
+            "SELECT sf.content_hash, fl.path AS path "  # nosec B608 - fixed location join
             "FROM sub_frame sf "
-            "LEFT JOIN file_location fl ON fl.sub_frame_id = sf.id "
+            f"{_FRAME_LOCATION}"
             "WHERE sf.id = ? AND sf.project_id = ? "
-            "ORDER BY fl.id LIMIT 1",
+            "LIMIT 1",
             (frame_id, project_id),
         )
         row = await cursor.fetchone()
@@ -1915,11 +2217,11 @@ async def catalog_master_thumbnail(project_id: int, master_id: int):
     """Small auto-stretched JPEG preview for one processed/master image."""
     async with get_db() as conn:
         cursor = await conn.execute(
-            "SELECT pi.content_hash, fl.path AS path "
+            "SELECT pi.content_hash, fl.path AS path "  # nosec B608 - fixed location join
             "FROM processed_image pi "
-            "LEFT JOIN file_location fl ON fl.processed_image_id = pi.id "
+            f"{_MASTER_LOCATION}"
             "WHERE pi.id = ? AND pi.project_id = ? "
-            "ORDER BY fl.id LIMIT 1",
+            "LIMIT 1",
             (master_id, project_id),
         )
         row = await cursor.fetchone()
@@ -2105,7 +2407,7 @@ def _delete_older_thumbnail_generations(cache_dir: Path, digest: str, max_px: in
 _FULL_SCALE_SQL = "CASE WHEN sen.adc_bit_depth > 0 THEN (1 << sen.adc_bit_depth) - 1 END"
 
 _FRAME_SELECT = (
-    "SELECT sf.id, sf.frame_type, sf.filter_name_hint, "
+    "SELECT sf.id, sf.content_hash, sf.frame_type, sf.filter_name_hint, "
     "sf.object_hint, sf.exposure_seconds, sf.gain, sf.iso, sf.set_temp_c, "
     "sf.camera_temp_c, sf.binning_x, "
     "sf.binning_y, sf.image_width, sf.image_height, sf.date_obs_utc, sf.accepted, "
@@ -2124,7 +2426,7 @@ _FRAME_SELECT = (
     "LEFT JOIN telescope_configuration tc ON tc.id = fe.telescope_configuration_id "
     "LEFT JOIN camera cam ON cam.id = fe.camera_id "
     "LEFT JOIN sensor sen ON sen.id = cam.sensor_id "
-    "LEFT JOIN file_location fl ON fl.sub_frame_id = sf.id "
+    f"{_FRAME_LOCATION}"
 )
 
 
@@ -2139,6 +2441,7 @@ def _catalog_frame(d: dict, night_tz: str | None) -> CatalogFrame:
         night = None
     return CatalogFrame(
         id=d["id"],
+        thumbnail_version=d["content_hash"],
         kind="sub_frame",
         frame_type=d.get("frame_type"),
         path=d.get("path"),

@@ -97,6 +97,8 @@ interface SummaryProps {
   primaryLabel: string;
   replacing: boolean;
   solverAvailable: boolean;
+  nativeSetup: ReturnType<typeof import("@/lib/nativeSolverSetup").nativeSolverSetup>;
+  statusError: boolean;
   astapAvailable: boolean;
   onEdit: () => void;
   onSolve: () => void;
@@ -113,6 +115,8 @@ export function PanelSummary({
   primaryLabel,
   replacing,
   solverAvailable,
+  nativeSetup,
+  statusError,
   astapAvailable,
   onEdit,
   onSolve,
@@ -174,7 +178,13 @@ export function PanelSummary({
       {!solverAvailable && applied.solver === "native" && (
         <Box sx={noteSx(theme.palette.secondary.main)}>
           <Typography sx={{ fontSize: 13 }}>
-            The built-in solver needs its star data, a one-time 1.14 GB download.
+            {nativeSetup === "range"
+              ? "Build a field range for this image in Admin, or change the starting position."
+              : nativeSetup === "download"
+                ? "The built-in solver needs its star data, a one-time 1.14 GB download."
+                : statusError
+                  ? "Could not check the plate-solving stars."
+                  : "Checking plate-solving stars…"}
           </Typography>
           <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
             <Button variant="outlined" onClick={onSetup} sx={buttonSx}>
@@ -683,7 +693,7 @@ export function PanelEditor({
               <Box>
                 Search without a scale
                 <Typography color="text.secondary" sx={{ fontSize: 12.5 }}>
-                  Slower; every scale is tried
+                  Slower; the solver estimates it
                 </Typography>
               </Box>
             }

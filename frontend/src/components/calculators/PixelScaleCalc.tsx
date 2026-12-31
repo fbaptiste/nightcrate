@@ -51,6 +51,7 @@ export default function PixelScaleCalc() {
 
   useEffect(() => {
     if (parsed === null) {
+      setResponse(null);
       setError("Enter valid positive numbers for all fields.");
       return;
     }
@@ -63,6 +64,7 @@ export default function PixelScaleCalc() {
       })
       .catch(() => {
         if (cancelled) return;
+        setResponse(null);
         setError("Calculation failed, check inputs.");
       });
     return () => {

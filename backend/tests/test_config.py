@@ -15,6 +15,12 @@ from nightcrate.core.config import (
 
 
 class TestSettingsModel:
+    @pytest.mark.parametrize("cores", [0, -2])
+    def test_invalid_worker_limit(self, cores):
+        with pytest.raises(ValueError, match="greater than 0"):
+            Settings(max_worker_cores=cores)
+        assert settings_from_rows({"max_worker_cores": cores})[0].max_worker_cores is None
+
     def test_defaults(self):
         s = Settings()
         assert s.theme == "browser"

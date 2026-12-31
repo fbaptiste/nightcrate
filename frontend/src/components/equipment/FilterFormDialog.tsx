@@ -29,14 +29,10 @@ import EquipmentUsageNote from "@/components/equipment/shared/EquipmentUsageNote
 import {
   createFilter,
   updateFilter,
-  createFilterPassband,
-  updateFilterPassband,
-  deleteFilterPassband,
   fetchFilterTypes,
   type Filter,
   type FilterPassband,
   type FilterCreate,
-  type FilterPassbandCreate,
 } from "@/api/equipment";
 
 const LINE_NAME_OPTIONS = [
@@ -61,6 +57,7 @@ interface FilterFormDialogProps {
   filter: Filter | null;
   onClose: () => void;
   onSaved: () => void;
+  defaultMine?: boolean;
 }
 
 interface PassbandEntry {
@@ -142,6 +139,7 @@ export default function FilterFormDialog({
   filter,
   onClose,
   onSaved,
+  defaultMine = false,
 }: FilterFormDialogProps) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -170,13 +168,13 @@ export default function FilterFormDialog({
         setExpandedIndex(false);
       } else {
         setForm(emptyForm());
-        setIsMine(false);
+        setIsMine(defaultMine);
         setPassbands([]);
         setExpandedIndex(false);
       }
       setErrors({});
     }
-  }, [open, filter]);
+  }, [open, filter, defaultMine]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -209,6 +207,10 @@ export default function FilterFormDialog({
 
     const activePassbands = passbands.filter((pb) => !pb.deleted);
     for (const pb of activePassbands) {
+      if (!pb.line_name.trim()) {
+        newErrors.passbands = "All passbands must have a line name";
+        break;
+      }
       if (!pb.central_wavelength_nm.trim() || isNaN(parseFloat(pb.central_wavelength_nm))) {
         newErrors.passbands = "All passbands must have a central wavelength";
         break;
@@ -231,39 +233,23 @@ export default function FilterFormDialog({
         filter_type_id: form.filter_type_id!,
         peak_transmission_pct: parseOptionalFloat(form.peak_transmission_pct),
         notes: form.notes.trim() || null,
+        passbands: passbands
+          .filter((pb) => !pb.deleted && (pb.id == null || pb.dirty))
+          .map((pb) => ({
+            id: pb.id ?? undefined,
+            line_name: pb.line_name.trim(),
+            central_wavelength_nm: parseFloat(pb.central_wavelength_nm),
+            bandwidth_nm: parseOptionalFloat(pb.bandwidth_nm),
+            peak_transmission_pct: parseOptionalFloat(pb.peak_transmission_pct),
+          })),
       };
-
-      let filterId: number;
       if (filter) {
+        payload.retire_passband_ids = passbands.flatMap((pb) =>
+          pb.deleted && pb.id != null ? [pb.id] : [],
+        );
         await updateFilter(filter.id, payload);
-        filterId = filter.id;
       } else {
-        const created = await createFilter(payload);
-        filterId = created.id;
-      }
-
-      // Process passbands
-      for (const pb of passbands) {
-        if (pb.deleted) {
-          if (pb.id != null) {
-            await deleteFilterPassband(filterId, pb.id);
-          }
-          continue;
-        }
-
-        const pbPayload: FilterPassbandCreate = {
-          filter_id: filterId,
-          line_name: pb.line_name.trim() || null,
-          central_wavelength_nm: parseFloat(pb.central_wavelength_nm),
-          bandwidth_nm: parseOptionalFloat(pb.bandwidth_nm),
-          peak_transmission_pct: parseOptionalFloat(pb.peak_transmission_pct),
-        };
-
-        if (pb.id == null) {
-          await createFilterPassband(filterId, pbPayload);
-        } else if (pb.dirty) {
-          await updateFilterPassband(filterId, pb.id, pbPayload);
-        }
+        await createFilter(payload);
       }
 
       setSnackMessage(isEdit ? "Filter updated." : "Filter added.");
@@ -412,7 +398,7 @@ export default function FilterFormDialog({
                   <AccordionDetails>
                     <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
                       {/* Line name */}
-                      <FormControl>
+                      <FormControl required>
                         <InputLabel id={`line-name-label-${index}`}>Line Name</InputLabel>
                         <Select
                           labelId={`line-name-label-${index}`}
@@ -420,9 +406,6 @@ export default function FilterFormDialog({
                           value={pb.line_name}
                           onChange={(e) => setPassband(index, { line_name: e.target.value })}
                         >
-                          <MenuItem value="">
-                            <em>None</em>
-                          </MenuItem>
                           {LINE_NAME_OPTIONS.map((name) => (
                             <MenuItem key={name} value={name}>
                               {name}

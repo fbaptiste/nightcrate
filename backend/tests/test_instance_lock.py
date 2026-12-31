@@ -232,6 +232,8 @@ def test_reload_hands_the_lock_over(tmp_path):
     log_path = tmp_path / "reload.log"
     env = os.environ.copy()
     env["NIGHTCRATE_RELOAD_APP_DIR"] = str(app_dir)
+    # Should sitecustomize ever fail, the default folder is a temporary one too.
+    env["HOME"] = env["XDG_DATA_HOME"] = str(tmp_path / "home")
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONPATH"] = os.pathsep.join(
         [str(reload_dir), *(part for part in [env.get("PYTHONPATH")] if part)]

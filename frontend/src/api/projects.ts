@@ -250,8 +250,8 @@ export async function restoreProject(id: number): Promise<Project> {
   return apiFetch<Project>(`/projects/${id}/restore`, { method: "POST" });
 }
 
-export async function permanentlyDeleteProject(id: number): Promise<void> {
-  return apiFetch<void>(`/projects/${id}/permanent`, { method: "DELETE" });
+export async function permanentlyDeleteProject(id: number): Promise<{ leftover_path: string } | undefined> {
+  return apiFetch<{ leftover_path: string } | undefined>(`/projects/${id}/permanent`, { method: "DELETE" });
 }
 
 export async function addImages(

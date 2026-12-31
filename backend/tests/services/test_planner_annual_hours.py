@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -64,6 +65,17 @@ ANNUAL_M42 = pytest.mark.xdist_group("annual-m42")
 ANNUAL_M31 = pytest.mark.xdist_group("annual-m31")
 ANNUAL_MOON = pytest.mark.xdist_group("annual-moon")
 ANNUAL_INCLUDE_MOON = pytest.mark.xdist_group("annual-include-moon")
+
+
+@pytest.mark.parametrize("change", [date(2026, 3, 8), date(2026, 11, 1)])
+def test_midnight_illumination_across_dst(change):
+    location = replace(PHOENIX, timezone="America/Denver")
+    end = change + timedelta(days=1)
+    args = (location, FLAT_30, M42[1], M42[2], 0.0)
+    # Starting at noon after the change puts midnight exactly 12 hours later.
+    single = _compute_subrange(*args, change, end, include_moon=True)
+    spanning = _compute_subrange(*args, change - timedelta(days=1), end, include_moon=True)
+    assert spanning[-1][3] == single[0][3]
 
 
 @pytest.fixture(scope="module")

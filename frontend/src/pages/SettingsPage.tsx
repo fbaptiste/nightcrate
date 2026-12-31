@@ -15,6 +15,7 @@ import RadioGroup from "@mui/material/RadioGroup";
 import Slider from "@mui/material/Slider";
 import Stack from "@mui/material/Stack";
 import Switch from "@mui/material/Switch";
+import { SettingNumber } from "@/components/settings/SettingNumber";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
@@ -157,18 +158,10 @@ export function SettingsPage() {
 
               <Box>
                 <Typography variant="body1" gutterBottom>Max Worker Cores</Typography>
-                <TextField
-                  type="number"
-                  size="small"
-                  placeholder="auto"
-                  value={settings.max_worker_cores ?? ""}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    const n = parseInt(val, 10);
-                    update({ max_worker_cores: val === "" || isNaN(n) ? null : n });
-                  }}
-                  inputProps={{ min: 1 }}
-                  sx={{ width: 120 }}
+                <SettingNumber
+                  min={1} integer optional placeholder="auto"
+                  value={settings.max_worker_cores}
+                  onSave={(v) => update({ max_worker_cores: v })}
                 />
                 <FormHelperText>
                   Limit parallel processing cores. Leave blank to use all available cores minus one.
@@ -190,46 +183,28 @@ export function SettingsPage() {
             <AccordionDetails>
               <Box sx={{ mb: 2 }}>
                 <Typography variant="body1" gutterBottom>Default minimum hours visible</Typography>
-                <TextField
-                  type="number"
-                  size="small"
+                <SettingNumber
+                  min={0} max={12} step={0.5}
                   value={settings.planner_min_visibility_hours}
-                  onChange={(e) => {
-                    const n = parseFloat(e.target.value);
-                    if (!isNaN(n) && n >= 0 && n <= 12) update({ planner_min_visibility_hours: n });
-                  }}
-                  inputProps={{ min: 0, max: 12, step: 0.5 }}
-                  sx={{ width: 120 }}
+                  onSave={(v) => update({ planner_min_visibility_hours: v! })}
                 />
               </Box>
 
               <Box sx={{ mb: 2 }}>
                 <Typography variant="body1" gutterBottom>Default maximum magnitude</Typography>
-                <TextField
-                  type="number"
-                  size="small"
+                <SettingNumber
+                  min={5} max={18} step={0.5}
                   value={settings.planner_max_magnitude}
-                  onChange={(e) => {
-                    const n = parseFloat(e.target.value);
-                    if (!isNaN(n) && n >= 5 && n <= 18) update({ planner_max_magnitude: n });
-                  }}
-                  inputProps={{ min: 5, max: 18, step: 0.5 }}
-                  sx={{ width: 120 }}
+                  onSave={(v) => update({ planner_max_magnitude: v! })}
                 />
               </Box>
 
               <Box sx={{ mb: 3 }}>
                 <Typography variant="body1" gutterBottom>Default minimum size (arcmin)</Typography>
-                <TextField
-                  type="number"
-                  size="small"
+                <SettingNumber
+                  min={0} max={60} step={1}
                   value={settings.planner_min_size_arcmin}
-                  onChange={(e) => {
-                    const n = parseFloat(e.target.value);
-                    if (!isNaN(n) && n >= 0 && n <= 60) update({ planner_min_size_arcmin: n });
-                  }}
-                  inputProps={{ min: 0, max: 60, step: 1 }}
-                  sx={{ width: 120 }}
+                  onSave={(v) => update({ planner_min_size_arcmin: v! })}
                 />
               </Box>
 
@@ -408,6 +383,7 @@ function AstapPathSection() {
         onSelect={handleBrowseSelect}
         activePath={currentPath || undefined}
         accept={["*"]}
+        selectAppBundle
         title="Select ASTAP Executable"
         emptyMessage="No files here"
       />

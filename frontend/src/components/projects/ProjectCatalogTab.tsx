@@ -1,3 +1,4 @@
+import { errorCount } from "@/lib/projectDisplay";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   useInfiniteQuery,
@@ -18,6 +19,7 @@ import Chip from "@mui/material/Chip";
 import MenuItem from "@mui/material/MenuItem";
 import TextField from "@mui/material/TextField";
 import CircularProgress from "@mui/material/CircularProgress";
+import { ApiError } from "@/api/client";
 import { fetchRigs } from "@/api/rigs";
 import { fetchCamera } from "@/api/equipment";
 import { invalidateProjectInfo } from "@/api/projectInfo";
@@ -521,7 +523,7 @@ export default function ProjectCatalogTab({ projectId }: Props) {
       const result = ingestProgress.result;
       const summaryMessage =
         `Scan ${result.status}: ${result.subs_inserted} new, ${result.subs_updated} updated` +
-          (result.errors_count ? `, ${result.errors_count} errors` : "") +
+          (result.errors_count ? `, ${errorCount(result.errors_count)}` : "") +
           (result.first_error ? ` — ${result.first_error}` : "");
       queueMicrotask(() => setSnack(summaryMessage));
     }
@@ -534,14 +536,23 @@ export default function ProjectCatalogTab({ projectId }: Props) {
     invalidateFolders,
     invalidateRigDependent,
   ]);
+  const [removeTarget, setRemoveTarget] = useState<number | null>(null);
   const removeMut = useMutation({
-    mutationFn: (id: number) => removeFolder(projectId, id),
+    mutationFn: ({ id, confirmed }: { id: number; confirmed: boolean }) =>
+      removeFolder(projectId, id, confirmed),
     onSuccess: () => {
       invalidateFolders();
       invalidateRigDependent();
       setSnack("Folder removed");
     },
-    onError: (e: Error) => setSnack(e.message),
+    onError: (e, { id }) => {
+      if (e instanceof ApiError && e.status === 409 &&
+          (e.detail as { code?: string } | null)?.code === "cataloged_folder") {
+        setRemoveTarget(id);
+      } else {
+        setSnack(e.message);
+      }
+    },
   });
 
   // Classification corrections: a frame for single-frame mode, or "bulk".
@@ -715,6 +726,8 @@ export default function ProjectCatalogTab({ projectId }: Props) {
         return path === root || path.startsWith(`${root}/`) || path.startsWith(`${root}\\`) || path.startsWith(`${root}::`);
       });
       if (nextTab !== tab) setTab(nextTab);
+      // Only the table shows a selection and its actions.
+      setLightView("table");
       setFilterPill(null);
       setSort(nextSort);
       setUnclassifiedOnly(false);
@@ -753,6 +766,25 @@ export default function ProjectCatalogTab({ projectId }: Props) {
         height: "calc(100dvh - 150px)",
       }}
     >
+      <Dialog open={removeTarget !== null} onClose={() => setRemoveTarget(null)}>
+        <DialogTitle>Remove source folder?</DialogTitle>
+        <DialogContent>
+          <Typography>{folders.find((f) => f.id === removeTarget)?.path}</Typography>
+          <Typography sx={{ mt: 2 }}>
+            Removing this folder removes its catalog entries. You’ll lose corrections and
+            measurements for frames with no other cataloged copy. The files themselves
+            stay untouched.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setRemoveTarget(null)}>Cancel</Button>
+          <Button color="error" onClick={() => {
+            if (removeTarget !== null) removeMut.mutate({ id: removeTarget, confirmed: true });
+            setRemoveTarget(null);
+          }}>Remove</Button>
+        </DialogActions>
+      </Dialog>
+
       {/* Source folders */}
       <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 1 }}>
         <Typography variant="h6">Source folders</Typography>
@@ -870,7 +902,8 @@ export default function ProjectCatalogTab({ projectId }: Props) {
               </Button>
               <Button
                 size="small"
-                onClick={() => removeMut.mutate(f.id)}
+                disabled={scanBusy || removeMut.isPending}
+                onClick={() => removeMut.mutate({ id: f.id, confirmed: false })}
                 sx={{ minHeight: 32, color: "text.secondary", whiteSpace: "nowrap" }}
               >
                 Remove
@@ -1002,7 +1035,7 @@ export default function ProjectCatalogTab({ projectId }: Props) {
 
             {/* Everything in scope has been measured — offer a recompute. */}
             {(qCounts?.analyzed ?? 0) > 0 && (
-              <Tooltip title="Measure every frame in this view again, discarding the stored values. Worth doing after re-processing the files, or to retry frames that were unreadable because a volume was offline.">
+              <Tooltip title="Measure every frame in this view again. Useful after re-processing files, or when a drive was offline before. A frame that can't be read keeps its current measurements.">
                 <span>
                   <Button
                     variant={(qCounts?.pending ?? 0) > 0 ? "text" : "outlined"}

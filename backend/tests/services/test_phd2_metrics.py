@@ -773,6 +773,12 @@ class TestElongation:
         metrics = compute_section_metrics(_make_guiding_section(samples))
         assert metrics.elongation == pytest.approx(0.0, abs=1e-9)
 
+    def test_tilted_line_has_unit_elongation(self):
+        samples = [_sample(i, float(i), float(i), float(2 * i)) for i in range(1, 5)]
+        assert compute_section_metrics(_make_guiding_section(samples)).elongation == pytest.approx(
+            1
+        )
+
     def test_axis_aligned_line_has_unit_elongation(self):
         """All variance on one axis (RA = ±2, Dec = 0) → after
         rotation by 0 (cov_xy = 0, var_x > 0 → atan2(0, vxx) = 0),

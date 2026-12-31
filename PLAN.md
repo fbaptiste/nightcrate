@@ -2,9 +2,10 @@
 
 **Version:** v0.56.0 — LAN mode
 
-**Branch:** `v0.56.0/lan-mode`
+**Branch:** `v0.56.0/release-and-docs` (the version itself merged in
+[PR #36](https://github.com/fbaptiste/nightcrate/pull/36) on 2026-12-29)
 
-**Status:** Complete — awaiting merge
+**Status:** Complete — awaiting merge of the release and documentation branch.
 
 **Next version:** not chosen yet.
 
@@ -25,6 +26,73 @@ far:
   Safari with VoiceOver;
 - v0.46.0's framing dialog: dragging the frame, and the long-press tooltip;
 - Safari, Firefox and touch devices on v0.48.0's Messier page.
+
+## v0.56.0 — First public release and documentation
+
+Fred, 2026-12-29: "let's do a release for installers, for all platforms", a
+shorter README, and "a wikiset of pages in the github project".
+
+- [x] The first release run stopped in `release.yml`'s version check: the
+  runner's Python 3.10 has no `tomllib`. The job now sets up Python 3.14.
+  Checked locally with the right and a wrong version.
+- [x] Release notes in `packaging/release-notes.md`.
+- [x] README shortened; the licence section and credits are unchanged.
+- [x] Wiki rewritten as a user manual (Fred: "this wiki needs to be a user
+  manual essentially"): 22 pages and a sidebar, with screenshots from a copy
+  of a real workspace. Codex drafted it and fact-checked it against the code;
+  the corrections match the fixed app.
+- [x] Removing a wishlist target that has assignments asks first (Fred,
+  2026-12-29). The server refuses if the assignments changed meanwhile.
+- [x] Every app bug the fact checks found, fixed in this version (Fred,
+  2026-12-29: "fix everything you have identified as part of this version").
+  Fred approved two approaches beforehand:
+  - a FITS header is saved through a checked copy that then replaces the file;
+  - a file that changed in place updates its existing exposure, keeping
+    corrections and clearing measurements.
+
+  Codex implemented the fixes in ten batches and Claude reviewed them. Fresh
+  Codex reviews found ten more problems, then one, then two in the scan.
+  Correcting the manual turned up nine small ones, mostly misleading text.
+  All are fixed.
+- [x] Upgrade path: migrations 0077 and 0078 add nullable columns to saved star
+  measurements. Older results stay, and are still shown while a drive is
+  offline. Run on a copy of a real workspace: integrity and foreign keys clean,
+  no frames lost.
+- [x] The manual's instructions run end to end on separate copies with real
+  exposures (Fred, 2026-12-29). The bugs found are fixed, among them scans of
+  half-copied files, number boxes that saved per keystroke, folder removal
+  without a confirmation, and the graphics-chip paths.
+- [x] A test deleted one project from Fred's real workspace on 2026-12-29. It
+  was restored the next day from NightCrate's own backup, with Fred's approval.
+  Tests now fall back to an empty folder, and a check stops them removing that
+  protection.
+- [x] Three choices Fred approved on 2026-12-30: plate solving prefers larger,
+  better-known objects as the main target; Tonight and Weather show the
+  moonrise and moonset of the chosen night; creating a workspace in a folder
+  that already has files asks first.
+- [x] Manual redone around numbered pictures and short lists (Fred: "more
+  visual"), page style approved on **Planning a night**.
+- [x] Final fact check of all 22 pages and review of the newest code (Codex,
+  2026-12-30): wording corrected, three gaps in the filled-folder warning
+  fixed, and the horizon confirmation now mentions Wishlist assignments.
+  Full suite afterwards: 5,016 passed, 5 skipped. (Claude)
+- [x] Fred read the pages and approved publishing the wiki (2026-12-30: "this
+  looks good"). Published the same day.
+- [x] **Local review before publishing** (2026-12-30): five findings, all
+  confirmed and fixed: three in saving FITS headers (long values and files
+  without final padding were refused, write-protected files were replaced),
+  wishlist drops into another section that weren't saved, and a corrected
+  site time zone overwritten in the edit form. Two Codex reviews of those
+  fixes found eight more edge cases, one of them already fixed; all have
+  tests or a browser check. Full suite afterwards: 5,036 passed, 5 skipped.
+  (Claude)
+- [x] The first Windows check on PR #37 failed one test: Windows refused the
+  final file swap of a FITS header edit. A retry for about two seconds did
+  not help: the test itself kept the original mapped in memory, and Windows
+  won't replace a mapped file. The test now loads its pixels without mapping.
+  The retry stays, for files another program holds briefly. (Claude)
+- [ ] Merge this branch, run `release.yml` again, and Fred tries the draft's
+  installers before it is published.
 
 ## v0.56.0 — LAN mode
 
@@ -1083,7 +1151,7 @@ in `docs/superpowers/` follow from it.
 **Before the first release** (carried from v0.54.0; Fred, 2026-11-15: "no
 actual release yet. we still need to work through some additional things"). Merging doesn't
 release; `release.yml` builds a draft only when Fred says "release".
-- [ ] The additional work Fred brings next.
+- [x] The additional work Fred brings next (v0.55.0 and v0.56.0).
 - [x] **The first release must include v0.55.0's update guard** (Codex's
   plan review, 2026-11-17).
   - v0.55.0 needs macOS 14. Versions before it offer any update to any

@@ -48,7 +48,7 @@ export const fetchAdminInfo = () => apiFetch<AppInfo>("/admin/info");
 
 export const fetchAdminStatus = () => apiFetch<AdminStatus>("/admin/status");
 
-export const createDatabase = (data: { path: string; name: string }) =>
+export const createDatabase = (data: { path: string; name: string; confirmed: boolean }) =>
   apiFetch<DatabaseInfo>("/admin/database/create", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -62,7 +62,7 @@ export const addExistingDatabase = (data: { path: string; name: string }) =>
     body: JSON.stringify(data),
   });
 
-export const setupDatabase = (data: { path: string; name: string }) =>
+export const setupDatabase = (data: { path: string; name: string; confirmed: boolean }) =>
   apiFetch<DatabaseInfo>("/admin/database/setup", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

@@ -168,8 +168,8 @@ def _list_project_images_with_compression(project_dir: Path) -> tuple[list[dict]
 
 
 @lru_cache(maxsize=8)
-def _cached_project_data(project_dir_str: str) -> tuple[list[dict], str]:
-    """Cache parsed project data (images + compression) by project path.
+def _cached_project_data(project_dir_str: str, size: int, mtime_ns: int) -> tuple[list[dict], str]:
+    """Cache parsed project data by project path and project.xosm file version.
 
     Avoids re-parsing XOSM when multiple endpoints hit the same project.
     """
@@ -178,7 +178,8 @@ def _cached_project_data(project_dir_str: str) -> tuple[list[dict], str]:
 
 def _get_project_data(project_dir: Path) -> tuple[list[dict], str]:
     """Get cached project images and compression method."""
-    return _cached_project_data(str(project_dir))
+    stat = (project_dir / "project.xosm").stat()
+    return _cached_project_data(str(project_dir), stat.st_size, stat.st_mtime_ns)
 
 
 def _parse_rawimage_header(header: bytes) -> tuple[int, int, int, int]:
@@ -271,10 +272,8 @@ def _decompress_blob(raw_data: bytes, compression: str, num_channels: int) -> by
 BPS_TO_DTYPE = {32: np.float32, 64: np.float64, 16: np.uint16, 8: np.uint8}
 
 
-def load_image_samples(
-    project_dir: Path, image_index: int
-) -> tuple[np.ndarray, tuple[float, float] | None, dict[str, str] | None]:
-    """Load recorded project samples, bounds, and a referenced XISF's CFA."""
+def image_source(project_dir: Path, image_index: int) -> tuple[Path, str]:
+    """Resolve the backing file and compression for a project image."""
     images, compression = _get_project_data(project_dir)
     if image_index < 0 or image_index >= len(images):
         raise ValueError(
@@ -284,13 +283,10 @@ def load_image_samples(
     entry = images[image_index]
 
     if entry["source"] == "referenced" and entry["file_path"]:
-        from nightcrate.services import xisf_io
-
         ref_path = referenced_image_path(entry["file_path"])
         if not ref_path.exists():
             raise FileNotFoundError(f"Referenced file not found: {entry['file_path']}")
-        samples, bounds = xisf_io.load_image_samples(ref_path)
-        return samples, bounds, xisf_io.cfa_attributes(ref_path)
+        return ref_path, "referenced"
 
     if not entry["data_src"]:
         raise PxiProjectError(f"No data source for embedded image '{entry['name']}'")
@@ -301,6 +297,20 @@ def load_image_samples(
         raise PxiProjectError(f"Invalid data source path: {entry['data_src']}")
     if not blob_path.exists():
         raise FileNotFoundError(f"Blob not found: {blob_path}")
+
+    return blob_path, compression
+
+
+def load_image_samples(
+    project_dir: Path, image_index: int
+) -> tuple[np.ndarray, tuple[float, float] | None, dict[str, str] | None]:
+    """Load recorded project samples, bounds, and a referenced XISF's CFA."""
+    blob_path, compression = image_source(project_dir, image_index)
+    if compression == "referenced":
+        from nightcrate.services import xisf_io
+
+        samples, bounds = xisf_io.load_image_samples(blob_path)
+        return samples, bounds, xisf_io.cfa_attributes(blob_path)
 
     with open(blob_path, "rb") as f:
         header = f.read(RAWIMAGE_HEADER_SIZE)

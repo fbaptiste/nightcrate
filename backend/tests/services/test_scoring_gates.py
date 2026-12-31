@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 
 from nightcrate.services.planner_scoring import score_targets
+from nightcrate.services.planner_visibility import DarkWindow
 
 from .scoring_helpers import (
     default_settings,
@@ -52,6 +55,25 @@ def _default_run(
 
 
 # ── Gate tests — §14.1 ────────────────────────────────────────────
+
+
+def test_zero_hours_gate_without_darkness():
+    snapshot = replace(
+        make_snapshot(altitude_deg=np.array([30.0, 35.0])),
+        dark_window=DarkWindow(start_utc=None, end_utc=None),
+        time_series=None,
+    )
+    scores = score_targets(
+        [make_input(hours_visible=0.0)],
+        snapshot,
+        None,
+        None,
+        [],
+        default_settings(scoring_gate_min_obs_hours=0.0),
+        "UTC",
+    )
+    assert scores[1].score_pct is None
+    assert scores[1].breakdown.gate_failures == ("no astronomical darkness tonight",)
 
 
 def test_gate_min_obs_hours_fires_below_threshold():

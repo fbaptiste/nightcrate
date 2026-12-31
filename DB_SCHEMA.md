@@ -26,6 +26,9 @@ erDiagram
     aberration_analysis {
         INTEGER id PK
         TEXT file_path
+        INTEGER source_size
+        INTEGER source_mtime_ns
+        TEXT project_identity "Nullable JSON manifest, index and backing file identity"
         INTEGER hdu
         TEXT created_at
         INTEGER image_width
@@ -1067,3 +1070,10 @@ Rules: [development decisions](docs/development-decisions.md#colour-subs-and-cam
 |-----------|--------|
 | `0075.colour_and_raw_frames` | Adds columns to `sub_frame`: `iso` (raw frames; `gain` stays NULL), `camera_temp_c` (a camera-body reading, never the sensor's), `filter_name_source` (`auto`/`user`, so a filter correction survives rescans), `date_obs_source` (`header`, `exif_offset`, `maker_note`, `estimated_project_zone`, `estimated_computer_zone`, `file_time`), `frame_type_basis` (`header`, `sky`, `file_name`, `folder_name`), `file_metadata_json`, `quality_method` and `quality_units` (`adu`/`float`). Adds `project_session.iso`. Clears earlier quality results (`hfr`, `star_count`, `median_adu`, `background_adu`, `snr_estimate`, `quality_*`) except mono 16-bit FITS without scaling or a colour pattern, whose numbers are unchanged; those are tagged `adu`. Every XISF result is cleared, because nothing stored proves its format. Rejection fields are kept. Recreates `matching_darks`, `matching_flats` and `matching_bias` with ISO matching; raw darks skip the ±1 °C set-point rule. `calibration_coverage` is recreated unchanged. Adding columns needs no table rebuild. |
 | `0076.legacy_date_obs_source` | Sets `sub_frame.date_obs_source = 'file_time'` on frames cataloged before v0.55.0 (`file_metadata_json` NULL, source still `header`) whose stored header has no non-blank `DATE-OBS` or `DATE-UTC`, or no valid header JSON. Before v0.55.0 such frames took the file's modification time, and 0075's default would otherwise call it a header time. Affected rows also get the migration time in `updated_at` (the update trigger); no other column changes. |
+
+### v0.56.0 — Which file a saved star analysis came from (migrations 0077–0078)
+
+| Migration | Change |
+|-----------|--------|
+| `0077.aberration_source` | Adds nullable `source_size` (bytes) and `source_mtime_ns` to `aberration_analysis`, so a replaced file is measured again. NULL marks an older row, which is measured again once its file can be read and served as it is while the file is offline. |
+| `0078.aberration_project_identity` | Adds nullable `project_identity` (JSON) to `aberration_analysis`: a PixInsight project's manifest, image index and backing file. NULL for other files and older rows. |

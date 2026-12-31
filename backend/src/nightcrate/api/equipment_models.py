@@ -363,8 +363,7 @@ class CameraResponse(BaseModel):
 # ── Telescope ────────────────────────────────────────────────────────────────
 
 
-class TelescopeConfigurationCreate(BaseModel):
-    telescope_id: int
+class ConfigurationFields(BaseModel):
     config_name: str
     accessory_name: str | None = None
     reduction_factor: float | None = None
@@ -374,6 +373,17 @@ class TelescopeConfigurationCreate(BaseModel):
     effective_back_focus_mm: float | None = None
     is_native: bool = False
     notes: str | None = None
+
+
+class TelescopeConfigurationCreate(ConfigurationFields):
+    telescope_id: int
+
+
+class ConfigurationSave(ConfigurationFields):
+    id: int | None = None
+    reduction_factor: float = Field(1.0, gt=0)
+    effective_focal_length_mm: float = Field(gt=0)
+    effective_focal_ratio: float = Field(gt=0)
 
 
 class TelescopeConfigurationUpdate(BaseModel):
@@ -406,6 +416,7 @@ class TelescopeConfigurationResponse(BaseModel):
 
 
 class TelescopeCreate(BaseModel):
+    configurations: list[ConfigurationSave] = []
     manufacturer_id: int
     optical_design_id: int | None = None
     model_name: str
@@ -420,6 +431,8 @@ class TelescopeCreate(BaseModel):
 
 
 class TelescopeUpdate(BaseModel):
+    configurations: list[ConfigurationSave] = []
+    retire_configuration_ids: list[int] = []
     manufacturer_id: int | None = None
     optical_design_id: int | None = None
     model_name: str | None = None
@@ -455,12 +468,20 @@ class TelescopeResponse(BaseModel):
 # ── Filter ───────────────────────────────────────────────────────────────────
 
 
-class FilterPassbandCreate(BaseModel):
-    filter_id: int
+class PassbandFields(BaseModel):
     line_name: str | None = None
     central_wavelength_nm: float
     bandwidth_nm: float | None = None
     peak_transmission_pct: float | None = None
+
+
+class FilterPassbandCreate(PassbandFields):
+    filter_id: int
+
+
+class PassbandSave(PassbandFields):
+    id: int | None = None
+    line_name: str
 
 
 class FilterPassbandUpdate(BaseModel):
@@ -502,6 +523,7 @@ class FilterSizeOptionResponse(BaseModel):
 
 
 class FilterCreate(BaseModel):
+    passbands: list[PassbandSave] = []
     manufacturer_id: int
     filter_type_id: int
     model_name: str
@@ -512,6 +534,8 @@ class FilterCreate(BaseModel):
 
 
 class FilterUpdate(BaseModel):
+    passbands: list[PassbandSave] = []
+    retire_passband_ids: list[int] = []
     manufacturer_id: int | None = None
     filter_type_id: int | None = None
     model_name: str | None = None

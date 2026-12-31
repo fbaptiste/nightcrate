@@ -1,3 +1,4 @@
+import { formatSpan } from "@/lib/projectDisplay";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import AddIcon from "@mui/icons-material/Add";
@@ -45,33 +46,11 @@ import {
 } from "./filterColors";
 import { invalidateProjectLinks } from "@/api/projectTargetLinks";
 import { invalidateProjectInfo } from "@/api/projectInfo";
+import { formatUtcStampDate } from "@/lib/utcStampDate";
 
 interface Props {
   projectId: number;
   focusNight?: string;
-}
-
-const shortDateFormatter = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-  timeZone: "UTC",
-});
-
-function formatShortDate(date: string): string {
-  return shortDateFormatter.format(new Date(`${date.slice(0, 10)}T00:00:00Z`));
-}
-
-function formatSpan(first: string, last: string): string {
-  const firstDate = new Date(`${first.slice(0, 10)}T00:00:00Z`);
-  const lastDate = new Date(`${last.slice(0, 10)}T00:00:00Z`);
-  if (
-    firstDate.getUTCFullYear() === lastDate.getUTCFullYear() &&
-    firstDate.getUTCMonth() === lastDate.getUTCMonth()
-  ) {
-    return `${firstDate.getUTCDate()} – ${shortDateFormatter.format(lastDate)}`;
-  }
-  return `${shortDateFormatter.format(firstDate)} – ${shortDateFormatter.format(lastDate)}`;
 }
 
 interface NightBlockData {
@@ -201,7 +180,7 @@ export default function ProjectSessionsTab({ projectId, focusNight }: Props) {
   const showBuildPrompt = shouldOfferSessionBuild(catalogSummary?.lights ?? 0, derivedCount);
 
   const caption = derivedCount > 0 && integration
-    ? `${derivedCount} batch${derivedCount === 1 ? "" : "es"} over ${integration?.night_count ?? 0} night${integration?.night_count === 1 ? "" : "s"}, built from the cataloged subs${lastDerived ? ` on ${formatShortDate(lastDerived)}` : ""}${manualCount > 0 ? `, ${manualCount} added by hand` : ""}`
+    ? `${derivedCount} batch${derivedCount === 1 ? "" : "es"} over ${integration?.night_count ?? 0} night${integration?.night_count === 1 ? "" : "s"}, built from the cataloged subs${lastDerived ? ` on ${formatUtcStampDate(lastDerived)}` : ""}${manualCount > 0 ? `, ${manualCount} added by hand` : ""}`
     : derivedCount === 0 && manualCount > 0
       ? `${manualCount} added by hand`
       : null;

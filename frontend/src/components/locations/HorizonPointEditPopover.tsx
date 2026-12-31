@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Popover from "@mui/material/Popover";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
+import { editableBearing } from "@/lib/horizonPolyline";
 
 import type { HorizonPoint } from "./HorizonChart";
 
@@ -29,17 +30,19 @@ export default function HorizonPointEditPopover({
   onDelete,
   onClose,
 }: Props) {
+  const [editing, setEditing] = useState<HorizonPoint | null>(null);
   const [azStr, setAzStr] = useState("");
   const [altStr, setAltStr] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  if (editing !== point) {
+    setEditing(point);
     if (point) {
-      setAzStr(point.azimuth_deg.toFixed(2));
+      setAzStr(editableBearing(point.azimuth_deg));
       setAltStr(point.altitude_deg.toFixed(2));
       setError(null);
     }
-  }, [point]);
+  }
 
   const handleCommit = () => {
     if (pointIndex === null) return;

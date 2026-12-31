@@ -17,6 +17,7 @@ from nightcrate.api.equipment_models import (
     ComputerCreate,
     ComputerResponse,
     ComputerUpdate,
+    ConfigurationSave,
     ConnectionInterfaceCreate,
     ConnectionInterfaceResponse,
     ConnectionInterfaceUpdate,
@@ -70,6 +71,7 @@ from nightcrate.api.equipment_models import (
     OpticalDesignCreate,
     OpticalDesignResponse,
     OpticalDesignUpdate,
+    PassbandSave,
     SensorCreate,
     SensorResponse,
     SensorUpdate,
@@ -589,24 +591,18 @@ async def create_telescope(body: TelescopeCreate):
                     int(body.is_mine),
                 ),
             )
-            await conn.commit()
         telescope_id = cursor.lastrowid
-        for cs_id in body.connector_size_ids:
-            await conn.execute(
-                "INSERT INTO telescope_connector (telescope_id, connector_size_id) VALUES (?, ?)",
-                (telescope_id, cs_id),
-            )
-        await conn.commit()
-        row = await get_or_404(conn, "telescope", telescope_id, "Telescope")
-        return await _build_telescope_response(conn, row)
+        return await _finish_telescope_save(conn, telescope_id, body)
 
 
 @router.put("/telescope/{telescope_id}", response_model=TelescopeResponse)
 async def update_telescope(telescope_id: int, body: TelescopeUpdate):
     async with get_db() as conn:
         await get_or_404(conn, "telescope", telescope_id, "Telescope")
-        updates = body.model_dump(exclude_unset=True)
-        connector_size_ids = updates.pop("connector_size_ids", None)
+        updates = body.model_dump(
+            exclude_unset=True,
+            exclude={"connector_size_ids", "configurations", "retire_configuration_ids"},
+        )
         if "is_mine" in updates and updates["is_mine"] is not None:
             updates["is_mine"] = int(updates["is_mine"])
         if updates:
@@ -619,20 +615,37 @@ async def update_telescope(telescope_id: int, body: TelescopeUpdate):
                     f"UPDATE telescope SET {set_clause} WHERE id = ?",  # nosec B608 - table name from internal allow-list, not user input
                     values,
                 )
-                await conn.commit()
-        if connector_size_ids is not None:
+        return await _finish_telescope_save(conn, telescope_id, body)
+
+
+async def _finish_telescope_save(conn, telescope_id: int, body: TelescopeCreate | TelescopeUpdate):
+    if body.connector_size_ids is not None:
+        if isinstance(body, TelescopeUpdate):
             await conn.execute(
                 "DELETE FROM telescope_connector WHERE telescope_id = ?", (telescope_id,)
             )
-            for cs_id in connector_size_ids:
+        with integrity_guard(conflict_detail="Duplicate telescope connector"):
+            for cs_id in body.connector_size_ids:
                 await conn.execute(
                     "INSERT INTO telescope_connector (telescope_id, connector_size_id)"
                     " VALUES (?, ?)",
                     (telescope_id, cs_id),
                 )
-            await conn.commit()
-        row = await get_or_404(conn, "telescope", telescope_id, "Telescope")
-        return await _build_telescope_response(conn, row)
+    if isinstance(body, TelescopeUpdate):
+        for config_id in body.retire_configuration_ids:
+            await _retire_configuration(conn, telescope_id, config_id)
+    # Release the unique native slot before promoting a different configuration.
+    for config in sorted(body.configurations, key=lambda c: c.is_native):
+        if config.id is None:
+            await _insert_configuration(conn, telescope_id, config)
+        else:
+            await _update_configuration(
+                conn, telescope_id, config.id, config.model_dump(exclude={"id"})
+            )
+    row = await get_or_404(conn, "telescope", telescope_id, "Telescope")
+    result = await _build_telescope_response(conn, row)
+    await conn.commit()
+    return result
 
 
 @router.delete("/telescope/{telescope_id}")
@@ -660,6 +673,99 @@ async def toggle_telescope_mine(telescope_id: int, body: MineToggle):
 # ── Telescope configuration child endpoints ───────────────────────────────────
 
 
+async def _insert_configuration(
+    conn, telescope_id: int, body: ConfigurationSave | TelescopeConfigurationCreate
+):
+    if body.is_native:
+        retired = await conn.execute(
+            "SELECT id FROM telescope_configuration "
+            "WHERE telescope_id = ? AND is_native = 1 AND active = 0",
+            (telescope_id,),
+        )
+        row = await retired.fetchone()
+        if row is not None:
+            values = body.model_dump(exclude={"id", "telescope_id"})
+            if values["reduction_factor"] is None:
+                values["reduction_factor"] = 1.0
+            await _update_configuration(conn, telescope_id, row["id"], {**values, "active": 1})
+            return row["id"]
+    with integrity_guard(
+        conflict_detail=(
+            f"Configuration name already exists for this telescope: {body.config_name}"
+        ),
+        constraint_map={
+            "idx_telescope_configuration_one_native": (
+                "This telescope already has a native configuration (is_native=true)."
+            ),
+        },
+    ):
+        cursor = await conn.execute(
+            """INSERT INTO telescope_configuration (
+                    telescope_id, config_name, accessory_name, reduction_factor,
+                    effective_focal_length_mm, effective_focal_ratio,
+                    effective_image_circle_mm, effective_back_focus_mm,
+                    is_native, notes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                telescope_id,
+                body.config_name,
+                body.accessory_name,
+                body.reduction_factor if body.reduction_factor is not None else 1.0,
+                body.effective_focal_length_mm,
+                body.effective_focal_ratio,
+                body.effective_image_circle_mm,
+                body.effective_back_focus_mm,
+                int(body.is_native),
+                body.notes,
+            ),
+        )
+    return cursor.lastrowid
+
+
+async def _update_configuration(conn, telescope_id: int, config_id: int, updates: dict):
+    await _require_configuration(conn, telescope_id, config_id)
+    if updates.get("is_native"):
+        await conn.execute(
+            """UPDATE telescope_configuration SET is_native = 0
+                   WHERE telescope_id = ? AND active = 0 AND is_native = 1 AND id != ?""",
+            (telescope_id, config_id),
+        )
+    if updates:
+        if "is_native" in updates and updates["is_native"] is not None:
+            updates["is_native"] = int(updates["is_native"])
+        set_clause = ", ".join(f"{k} = ?" for k in updates)
+        values = list(updates.values()) + [config_id]
+        with integrity_guard(
+            conflict_detail="Configuration name already exists for this telescope",
+            constraint_map={
+                "idx_telescope_configuration_one_native": (
+                    "This telescope already has a native configuration (is_native=true)."
+                ),
+            },
+        ):
+            await conn.execute(
+                f"UPDATE telescope_configuration SET {set_clause} WHERE id = ?",  # nosec B608 - table name from internal allow-list, not user input
+                values,
+            )
+
+
+async def _require_configuration(conn, telescope_id: int, config_id: int):
+    check = await conn.execute(
+        "SELECT id FROM telescope_configuration WHERE id = ? AND telescope_id = ?",
+        (config_id, telescope_id),
+    )
+    if await check.fetchone() is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Configuration not found: {config_id}",
+        )
+
+
+async def _retire_configuration(conn, telescope_id: int, config_id: int):
+    await _require_configuration(conn, telescope_id, config_id)
+    await conn.execute("UPDATE telescope_configuration SET active = 0 WHERE id = ?", (config_id,))
+
+
 @router.post(
     "/telescope/{telescope_id}/configuration",
     response_model=TelescopeConfigurationResponse,
@@ -668,38 +774,8 @@ async def toggle_telescope_mine(telescope_id: int, body: MineToggle):
 async def create_telescope_configuration(telescope_id: int, body: TelescopeConfigurationCreate):
     async with get_db() as conn:
         await get_or_404(conn, "telescope", telescope_id, "Telescope")
-        with integrity_guard(
-            conflict_detail=(
-                f"Configuration name already exists for this telescope: {body.config_name}"
-            ),
-            constraint_map={
-                "idx_telescope_configuration_one_native": (
-                    "This telescope already has a native configuration (is_native=true)."
-                ),
-            },
-        ):
-            cursor = await conn.execute(
-                """INSERT INTO telescope_configuration (
-                    telescope_id, config_name, accessory_name, reduction_factor,
-                    effective_focal_length_mm, effective_focal_ratio,
-                    effective_image_circle_mm, effective_back_focus_mm,
-                    is_native, notes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    telescope_id,
-                    body.config_name,
-                    body.accessory_name,
-                    body.reduction_factor,
-                    body.effective_focal_length_mm,
-                    body.effective_focal_ratio,
-                    body.effective_image_circle_mm,
-                    body.effective_back_focus_mm,
-                    int(body.is_native),
-                    body.notes,
-                ),
-            )
-            await conn.commit()
-        config_id = cursor.lastrowid
+        config_id = await _insert_configuration(conn, telescope_id, body)
+        await conn.commit()
         row = await conn.execute("SELECT * FROM telescope_configuration WHERE id = ?", (config_id,))
         result = await row.fetchone()
         cfg = _bool_fields(_row_to_dict(result), "active", "is_native")
@@ -717,34 +793,10 @@ async def update_telescope_configuration(
 ):
     async with get_db() as conn:
         await get_or_404(conn, "telescope", telescope_id, "Telescope")
-        check = await conn.execute(
-            "SELECT id FROM telescope_configuration WHERE id = ? AND telescope_id = ?",
-            (config_id, telescope_id),
+        await _update_configuration(
+            conn, telescope_id, config_id, body.model_dump(exclude_unset=True)
         )
-        if await check.fetchone() is None:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Configuration not found: {config_id}",
-            )
-        updates = body.model_dump(exclude_unset=True)
-        if updates:
-            if "is_native" in updates and updates["is_native"] is not None:
-                updates["is_native"] = int(updates["is_native"])
-            set_clause = ", ".join(f"{k} = ?" for k in updates)
-            values = list(updates.values()) + [config_id]
-            with integrity_guard(
-                conflict_detail="Configuration name already exists for this telescope",
-                constraint_map={
-                    "idx_telescope_configuration_one_native": (
-                        "This telescope already has a native configuration (is_native=true)."
-                    ),
-                },
-            ):
-                await conn.execute(
-                    f"UPDATE telescope_configuration SET {set_clause} WHERE id = ?",  # nosec B608 - table name from internal allow-list, not user input
-                    values,
-                )
-                await conn.commit()
+        await conn.commit()
         row = await conn.execute("SELECT * FROM telescope_configuration WHERE id = ?", (config_id,))
         result = await row.fetchone()
         cfg = _bool_fields(_row_to_dict(result), "active", "is_native")
@@ -757,18 +809,7 @@ async def update_telescope_configuration(
 async def delete_telescope_configuration(telescope_id: int, config_id: int):
     async with get_db() as conn:
         await get_or_404(conn, "telescope", telescope_id, "Telescope")
-        check = await conn.execute(
-            "SELECT id FROM telescope_configuration WHERE id = ? AND telescope_id = ?",
-            (config_id, telescope_id),
-        )
-        if await check.fetchone() is None:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Configuration not found: {config_id}",
-            )
-        await conn.execute(
-            "UPDATE telescope_configuration SET active = 0 WHERE id = ?", (config_id,)
-        )
+        await _retire_configuration(conn, telescope_id, config_id)
         await conn.commit()
     return {"ok": True}
 
@@ -877,17 +918,19 @@ async def create_filter(body: FilterCreate):
                     int(body.is_mine),
                 ),
             )
+            filter_id = cursor.lastrowid
+            await _save_passbands(conn, filter_id, body)
+            row = await get_or_404(conn, "filter", filter_id, "Filter")
+            result = await _build_filter_response(conn, row)
             await conn.commit()
-        filter_id = cursor.lastrowid
-        row = await get_or_404(conn, "filter", filter_id, "Filter")
-        return await _build_filter_response(conn, row)
+            return result
 
 
 @router.put("/filter/{filter_id}", response_model=FilterResponse)
 async def update_filter(filter_id: int, body: FilterUpdate):
     async with get_db() as conn:
         await get_or_404(conn, "filter", filter_id, "Filter")
-        updates = body.model_dump(exclude_unset=True)
+        updates = body.model_dump(exclude_unset=True, exclude={"passbands", "retire_passband_ids"})
         if "is_mine" in updates and updates["is_mine"] is not None:
             updates["is_mine"] = int(updates["is_mine"])
         if updates:
@@ -900,9 +943,11 @@ async def update_filter(filter_id: int, body: FilterUpdate):
                     f"UPDATE filter SET {set_clause} WHERE id = ?",  # nosec B608 - table name from internal allow-list, not user input
                     values,
                 )
-                await conn.commit()
+        await _save_passbands(conn, filter_id, body)
         row = await get_or_404(conn, "filter", filter_id, "Filter")
-        return await _build_filter_response(conn, row)
+        result = await _build_filter_response(conn, row)
+        await conn.commit()
+        return result
 
 
 @router.delete("/filter/{filter_id}")
@@ -930,6 +975,67 @@ async def toggle_filter_mine(filter_id: int, body: MineToggle):
 # ── Filter passband child endpoints ───────────────────────────────────────────
 
 
+async def _save_passbands(conn, filter_id: int, body: FilterCreate | FilterUpdate):
+    if isinstance(body, FilterUpdate):
+        for band_id in body.retire_passband_ids:
+            await _retire_passband(conn, filter_id, band_id)
+    for band in body.passbands:
+        if band.id is None:
+            await _insert_passband(conn, filter_id, band)
+        else:
+            await _update_passband(conn, filter_id, band.id, band.model_dump(exclude={"id"}))
+
+
+async def _insert_passband(conn, filter_id: int, body: FilterPassbandCreate | PassbandSave):
+    with integrity_guard(
+        conflict_detail="Passband already exists",
+        check_detail="Invalid passband line name, central wavelength or bandwidth",
+    ):
+        cursor = await conn.execute(
+            """INSERT INTO filter_passband (
+                    filter_id, line_name, central_wavelength_nm,
+                    bandwidth_nm, peak_transmission_pct
+                ) VALUES (?, ?, ?, ?, ?)""",
+            (
+                filter_id,
+                body.line_name,
+                body.central_wavelength_nm,
+                body.bandwidth_nm,
+                body.peak_transmission_pct,
+            ),
+        )
+    return cursor.lastrowid
+
+
+async def _require_passband(conn, filter_id: int, passband_id: int):
+    check = await conn.execute(
+        "SELECT id FROM filter_passband WHERE id = ? AND filter_id = ?",
+        (passband_id, filter_id),
+    )
+    if await check.fetchone() is None:
+        raise HTTPException(status_code=404, detail=f"Passband not found: {passband_id}")
+
+
+async def _update_passband(conn, filter_id: int, passband_id: int, updates: dict):
+    await _require_passband(conn, filter_id, passband_id)
+    if updates:
+        set_clause = ", ".join(f"{k} = ?" for k in updates)
+        values = list(updates.values()) + [passband_id]
+        with integrity_guard(
+            conflict_detail="Passband already exists",
+            check_detail="Invalid passband line name, central wavelength or bandwidth",
+        ):
+            await conn.execute(
+                f"UPDATE filter_passband SET {set_clause} WHERE id = ?",  # nosec B608 - table name from internal allow-list, not user input
+                values,
+            )
+
+
+async def _retire_passband(conn, filter_id: int, passband_id: int):
+    await _require_passband(conn, filter_id, passband_id)
+    await conn.execute("UPDATE filter_passband SET active = 0 WHERE id = ?", (passband_id,))
+
+
 @router.post(
     "/filter/{filter_id}/passband",
     response_model=FilterPassbandResponse,
@@ -938,30 +1044,8 @@ async def toggle_filter_mine(filter_id: int, body: MineToggle):
 async def create_filter_passband(filter_id: int, body: FilterPassbandCreate):
     async with get_db() as conn:
         await get_or_404(conn, "filter", filter_id, "Filter")
-        try:
-            cursor = await conn.execute(
-                """INSERT INTO filter_passband (
-                    filter_id, line_name, central_wavelength_nm,
-                    bandwidth_nm, peak_transmission_pct
-                ) VALUES (?, ?, ?, ?, ?)""",
-                (
-                    filter_id,
-                    body.line_name,
-                    body.central_wavelength_nm,
-                    body.bandwidth_nm,
-                    body.peak_transmission_pct,
-                ),
-            )
-            await conn.commit()
-        except Exception as exc:
-            exc_str = str(exc)
-            if "CHECK" in exc_str:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"Invalid line_name: {body.line_name}",
-                )
-            raise
-        passband_id = cursor.lastrowid
+        passband_id = await _insert_passband(conn, filter_id, body)
+        await conn.commit()
         row = await conn.execute("SELECT * FROM filter_passband WHERE id = ?", (passband_id,))
         result = await row.fetchone()
         pb = _row_to_dict(result)
@@ -978,30 +1062,8 @@ async def create_filter_passband(filter_id: int, body: FilterPassbandCreate):
 async def update_filter_passband(filter_id: int, passband_id: int, body: FilterPassbandUpdate):
     async with get_db() as conn:
         await get_or_404(conn, "filter", filter_id, "Filter")
-        check = await conn.execute(
-            "SELECT id FROM filter_passband WHERE id = ? AND filter_id = ?",
-            (passband_id, filter_id),
-        )
-        if await check.fetchone() is None:
-            raise HTTPException(status_code=404, detail=f"Passband not found: {passband_id}")
-        updates = body.model_dump(exclude_unset=True)
-        if updates:
-            set_clause = ", ".join(f"{k} = ?" for k in updates)
-            values = list(updates.values()) + [passband_id]
-            try:
-                await conn.execute(
-                    f"UPDATE filter_passband SET {set_clause} WHERE id = ?",  # nosec B608 - table name from internal allow-list, not user input
-                    values,
-                )
-                await conn.commit()
-            except Exception as exc:
-                exc_str = str(exc)
-                if "CHECK" in exc_str:
-                    raise HTTPException(
-                        status_code=422,
-                        detail=f"Invalid line_name: {updates.get('line_name')}",
-                    )
-                raise
+        await _update_passband(conn, filter_id, passband_id, body.model_dump(exclude_unset=True))
+        await conn.commit()
         row = await conn.execute("SELECT * FROM filter_passband WHERE id = ?", (passband_id,))
         result = await row.fetchone()
         pb = _row_to_dict(result)
@@ -1015,13 +1077,7 @@ async def update_filter_passband(filter_id: int, passband_id: int, body: FilterP
 async def delete_filter_passband(filter_id: int, passband_id: int):
     async with get_db() as conn:
         await get_or_404(conn, "filter", filter_id, "Filter")
-        check = await conn.execute(
-            "SELECT id FROM filter_passband WHERE id = ? AND filter_id = ?",
-            (passband_id, filter_id),
-        )
-        if await check.fetchone() is None:
-            raise HTTPException(status_code=404, detail=f"Passband not found: {passband_id}")
-        await conn.execute("UPDATE filter_passband SET active = 0 WHERE id = ?", (passband_id,))
+        await _retire_passband(conn, filter_id, passband_id)
         await conn.commit()
     return {"ok": True}
 

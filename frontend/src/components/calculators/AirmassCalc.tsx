@@ -37,6 +37,7 @@ export default function AirmassCalc() {
   const [altitudeRaw, setAltitudeRaw] = useState<string>("45");
 
   const [response, setResponse] = useState<AirmassResponse | null>(null);
+  const [referenceTable, setReferenceTable] = useState<AirmassResponse["reference_table"] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [snackOpen, setSnackOpen] = useState(false);
 
@@ -51,6 +52,7 @@ export default function AirmassCalc() {
 
   useEffect(() => {
     if (parsedAltitude === null) {
+      setResponse(null);
       setError("Enter an altitude between 0 and 90 degrees.");
       return;
     }
@@ -59,10 +61,12 @@ export default function AirmassCalc() {
       .then((res) => {
         if (cancelled) return;
         setResponse(res);
+        setReferenceTable(res.reference_table);
         setError(null);
       })
       .catch(() => {
         if (cancelled) return;
+        setResponse(null);
         setError("Calculation failed, check input.");
       });
     return () => {
@@ -219,7 +223,7 @@ export default function AirmassCalc() {
                 <Typography variant="caption" color="text.secondary">
                   Airmass
                 </Typography>
-                {response?.reference_table.map((row) => (
+                {referenceTable?.map((row) => (
                   <Box
                     key={row.altitude_deg}
                     sx={{ display: "contents" }}
@@ -232,7 +236,7 @@ export default function AirmassCalc() {
                     </Typography>
                   </Box>
                 ))}
-                {response === null && (
+                {referenceTable === null && (
                   <Typography
                     variant="body2"
                     color="text.secondary"

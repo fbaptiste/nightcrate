@@ -361,7 +361,9 @@ export default function MoonAltitudeChart({ data, height = 300 }: Props) {
             )}
           </Typography>
           <Box sx={{ color: altColor }}>
-            {hover.altitudeDeg == null || hover.altitudeDeg < 0
+            {hover.altitudeDeg == null
+              ? "No peak to show for this night"
+              : hover.altitudeDeg < 0
               ? "Below horizon while dark"
               : `${hover.altitudeDeg.toFixed(0)}° peak altitude`}
           </Box>

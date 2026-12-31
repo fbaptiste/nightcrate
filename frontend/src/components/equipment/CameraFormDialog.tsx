@@ -32,6 +32,7 @@ interface CameraFormDialogProps {
   camera: Camera | null;
   onClose: () => void;
   onSaved: () => void;
+  defaultMine?: boolean;
 }
 
 interface FormState {
@@ -98,6 +99,7 @@ export default function CameraFormDialog({
   camera,
   onClose,
   onSaved,
+  defaultMine = false,
 }: CameraFormDialogProps) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -111,10 +113,10 @@ export default function CameraFormDialog({
   useEffect(() => {
     if (open) {
       setForm(camera ? cameraToForm(camera) : emptyForm());
-      setIsMine(camera?.is_mine ?? false);
+      setIsMine(camera?.is_mine ?? defaultMine);
       setErrors({});
     }
-  }, [open, camera]);
+  }, [open, camera, defaultMine]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));

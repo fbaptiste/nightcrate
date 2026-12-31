@@ -7,6 +7,7 @@ import os
 import shutil
 import socket
 import sqlite3
+import tempfile
 import threading
 import time
 import zoneinfo
@@ -24,8 +25,18 @@ from yoyo import read_migrations
 from yoyo.connections import parse_uri
 from yoyo.migrations import default_migration_table
 
+from nightcrate.core import app_config
 from nightcrate.db.migrations import MIGRATIONS_DIR, MigrationSQLiteBackend
 from tests.shard_selection import ShardItem, parse_shard, select_shard
+
+# The per-test fixtures below redirect app data, but undoing the
+# whole monkeypatch in a test also undoes those. A v0.56.0 test did that and then deleted a project
+# from the developer's real workspace. So the value they restore is an empty
+# temporary folder too: nothing in a test process ever names the real one.
+_FALLBACK_APP_DIR = tempfile.TemporaryDirectory(
+    prefix="nightcrate-tests-", ignore_cleanup_errors=True
+)
+app_config.set_app_dir(Path(_FALLBACK_APP_DIR.name))
 
 
 @pytest.fixture(autouse=True)

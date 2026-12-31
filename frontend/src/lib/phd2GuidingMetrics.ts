@@ -34,6 +34,9 @@ export interface ComputeGuidingMetricsOptions {
    *  ``frame_count_in_settle`` is still reported so the UI can show
    *  "X frames would have been excluded" even in include mode. */
   includeSettle?: boolean;
+  /** Time bands on the original section. */
+  selections?: Array<[number, number]>;
+  exclusions?: Array<[number, number]>;
   /** Section header's declination in degrees, used by the PA-error
    *  formula. ``null`` when the header didn't declare one — PA error
    *  resolves to ``null`` in that case. */
@@ -48,6 +51,9 @@ export function computeGuidingMetrics(
 ): SectionMetrics {
   const includeSettle = options.includeSettle ?? false;
   const declinationDeg = options.declinationDeg ?? null;
+
+  const runs = selectionRuns(samples, options.selections, options.exclusions);
+  if (options.selections?.length || options.exclusions?.length) samples = runs.flat();
 
   const fallbackEndT =
     samples.length > 0 ? samples[samples.length - 1].time_seconds : 0;
@@ -87,19 +93,20 @@ export function computeGuidingMetrics(
   const peakRa = signedPeak(raRaw);
   const peakDec = signedPeak(decRaw);
 
-  const driftRa = raDriftCorrectionsSubtracted(statsSamples);
-  const driftDec = decDriftUnguidedOnly(statsSamples);
+  // A gap can contain an arbitrary position jump. Estimate each uninterrupted
+  // run independently and weight its rate by the duration actually covered.
+  const included = new Set(statsSamples);
+  const statsRuns = runs.map((run) => run.filter((sample) => included.has(sample)));
+  const driftRa = combinedDrift(statsRuns, raDriftCorrectionsSubtracted);
+  const driftDec = combinedDrift(statsRuns, decDriftUnguidedOnly);
   const paArcmin = polarAlignmentErrorArcmin(driftDec, declinationDeg, arcsecScale);
 
   const oscRa = oscillationRate(raRaw);
   const oscDec = oscillationRate(decRaw);
   const elong = elongation(statsSamples);
 
-  const durationTotal =
-    samples.length >= 2
-      ? samples[samples.length - 1].time_seconds - samples[0].time_seconds
-      : 0;
-  const durationIncluded = computeDurationIncluded(samples, intervals);
+  const durationTotal = sum(runs.map(duration));
+  const durationIncluded = sum(runs.map((run) => computeDurationIncluded(run, intervals)));
 
   return {
     rms_ra_px: rmsRa,
@@ -188,6 +195,66 @@ function inAnyInterval(t: number, intervals: Array<[number, number]>): boolean {
   return false;
 }
 
+/** Join overlapping bands, but never bridge a gap, even between adjacent rows. */
+export function selectionRuns(
+  samples: GuidingSample[],
+  selections: Array<[number, number]> = [],
+  exclusions: Array<[number, number]> = [],
+) {
+  if (!selections.length && !exclusions.length) return [samples];
+
+  const bands: Array<[number, number]> = [];
+  for (const [start, end] of [...selections].sort((a, b) => a[0] - b[0])) {
+    const previous = bands.at(-1);
+    if (previous && start <= previous[1]) previous[1] = Math.max(end, previous[1]);
+    else bands.push([start, end]);
+  }
+  const runs: GuidingSample[][] = [];
+  let previous: GuidingSample | undefined;
+  for (const sample of samples) {
+    const time = sample.time_seconds;
+    if ((bands.length && !inAnyInterval(time, bands)) || inAnyInterval(time, exclusions)) {
+      previous = undefined;
+      continue;
+    }
+    const start = previous?.time_seconds ?? time;
+    const gap = bands.length && !bands.some(([a, b]) => a <= start && time <= b);
+    if (!previous || gap || exclusions.some(([a, b]) => start < b && a < time)) {
+      runs.push([]);
+    }
+    runs[runs.length - 1].push(sample);
+    previous = sample;
+  }
+  return runs;
+}
+
+function duration(run: GuidingSample[]) {
+  return run.length > 1 ? run[run.length - 1].time_seconds - run[0].time_seconds : 0;
+}
+
+type DriftEstimate = { rate: number; span: number };
+
+/** Weight each run's rate by the seconds between the first and last points its
+ *  estimate used. A run with nothing to measure adds no weight. */
+function combinedDrift(
+  runs: GuidingSample[][],
+  estimate: (run: GuidingSample[]) => DriftEstimate | null,
+) {
+  let weighted = 0;
+  let seconds = 0;
+  let unmeasured: number | null = null;
+  for (const run of runs) {
+    const result = estimate(run);
+    if (!result) continue;
+    if (result.span <= 0) unmeasured = result.rate;
+    else {
+      weighted += result.rate * result.span;
+      seconds += result.span;
+    }
+  }
+  return seconds ? weighted / seconds : unmeasured;
+}
+
 function sum(values: number[]): number {
   let s = 0;
   for (const v of values) s += v;
@@ -248,7 +315,7 @@ function oscillationRate(values: number[]): number | null {
  *  with ``ra_duration_ms != 0`` and a non-null ``ra_guide_px``. */
 function raDriftCorrectionsSubtracted(
   statsSamples: GuidingSample[],
-): number | null {
+): DriftEstimate | null {
   const valid = statsSamples.filter(
     (s): s is GuidingSample & { ra_raw_px: number } => s.ra_raw_px !== null,
   );
@@ -264,7 +331,7 @@ function raDriftCorrectionsSubtracted(
     sumRaguide += s.ra_guide_px;
   }
   const driftPerSec = (last.ra_raw_px - first.ra_raw_px - sumRaguide) / dt;
-  return driftPerSec * 60;
+  return { rate: driftPerSec * 60, span: dt };
 }
 
 /** Dec drift in px / minute via the unguided-frames-only
@@ -275,7 +342,7 @@ function raDriftCorrectionsSubtracted(
  *  for Dec. */
 function decDriftUnguidedOnly(
   statsSamples: GuidingSample[],
-): number | null {
+): DriftEstimate | null {
   const valid = statsSamples.filter(
     (s): s is GuidingSample & { dec_raw_px: number } => s.dec_raw_px !== null,
   );
@@ -288,6 +355,7 @@ function decDriftUnguidedOnly(
   let sumXX = first.time_seconds * first.time_seconds;
   let sumXY = 0;
 
+  let lastUsed = first.time_seconds;
   let yAccum = 0;
   let prevY = first.dec_raw_px;
   let prevGuided =
@@ -298,6 +366,7 @@ function decDriftUnguidedOnly(
     if (!prevGuided) {
       yAccum += s.dec_raw_px - prevY;
       n += 1;
+      lastUsed = s.time_seconds;
       sumX += s.time_seconds;
       sumY += yAccum;
       sumXX += s.time_seconds * s.time_seconds;
@@ -307,18 +376,18 @@ function decDriftUnguidedOnly(
     prevGuided = s.dec_duration_ms !== null && s.dec_duration_ms !== 0;
   }
 
-  if (n < 2) return 0; // all-guided — no unguided drift to estimate
+  if (n < 2) return { rate: 0, span: 0 }; // all-guided — no unguided drift to estimate
   const meanX = sumX / n;
   const denom = sumXX - n * meanX * meanX;
-  if (denom === 0) return 0;
+  if (denom === 0) return { rate: 0, span: 0 };
   const meanY = sumY / n;
   const numer = sumXY - n * meanX * meanY;
-  return (numer / denom) * 60;
+  return { rate: (numer / denom) * 60, span: lastUsed - first.time_seconds };
 }
 
 /** Scatter-ellipse elongation. Computes ``|lx − ly| / (lx + ly)``
  *  over the rotated mount-axis frame (raraw/decraw, centred on
- *  per-axis means; rotation ``θ = atan2(cov_xy, var_x)``). Range
+ *  per-axis means; principal axes). Range
  *  [0, 1]: 0 = circular, 1 = degenerate line (or near-zero
  *  dispersion — defensive 1.0). Null when fewer than two samples
  *  have both axes populated. */
@@ -351,7 +420,7 @@ function elongation(statsSamples: GuidingSample[]): number | null {
   vxx /= n;
   vyy /= n;
   vxy /= n;
-  const theta = Math.atan2(vxy, vxx);
+  const theta = principalAngle(vxx, vyy, vxy);
   const cost = Math.cos(theta);
   const sint = Math.sin(theta);
   let rotVx = 0;
@@ -415,4 +484,8 @@ function computeDurationIncluded(
     prevInStats = inStats;
   }
   return total;
+}
+
+export function principalAngle(vxx: number, vyy: number, vxy: number) {
+  return 0.5 * Math.atan2(2 * vxy, vxx - vyy);
 }

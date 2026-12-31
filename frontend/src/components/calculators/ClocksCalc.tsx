@@ -269,7 +269,7 @@ export default function ClocksCalc() {
       title: "Julian Date",
       primary: jd.toFixed(5),
       secondary: null,
-      help: "days since -4712-01-01 12:00 TT",
+      help: "UTC-based, calculated from the Unix epoch",
     },
     mjd: {
       title: "Modified Julian Date",

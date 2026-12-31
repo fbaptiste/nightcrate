@@ -44,6 +44,8 @@ import { useLocation } from "react-router-dom";
 import { WorkspaceProblemDialog } from "@/components/workspace/WorkspaceProblemScreen";
 import { useDeviceRole } from "@/lib/deviceRole";
 import { errorText } from "@/lib/errorText";
+import { isFilledFolder } from "@/lib/createWorkspace";
+import { FilledFolderWarning } from "@/components/admin/FilledFolderWarning";
 
 function formatBytes(bytes: number | null): string {
   if (bytes === null) return "unknown";
@@ -109,15 +111,19 @@ function CreateDbDialog({
   const [browseOpen, setBrowseOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [filledFolder, setFilledFolder] = useState<string | null>(null);
 
   const handleOpen = () => {
+    setFilledFolder(null);
     setName(isAddExisting ? "" : "My NightCrate");
     setDirectory(defaultDir);
     setExistingPath("");
+    setSubmitting(false);
     setError(null);
   };
 
   const fullPath = directory ? joinPath(directory, nameToFolder(name)) : "";
+  const folderFilled = !isAddExisting && fullPath !== "" && filledFolder === fullPath;
 
   const handleSubmit = async () => {
     setSubmitting(true);
@@ -128,14 +134,15 @@ function CreateDbDialog({
         onCreated();
         onClose();
       } else {
-        await createDatabase({ path, name });
+        await createDatabase({ path, name, confirmed: folderFilled });
         // Newly-created DBs activate immediately and reload so the whole app
         // rebinds to the new active database.
         await activateDatabase(path);
         window.location.reload();
       }
     } catch (err) {
-      setError(errorText(err, "Operation failed."));
+      if (isFilledFolder(err)) setFilledFolder(fullPath);
+      else setError(errorText(err, "Operation failed."));
       setSubmitting(false);
     }
   };
@@ -237,6 +244,8 @@ function CreateDbDialog({
             )}
           </Box>
         </DialogContent>
+        {/* Outside the scrolling content, so it is always seen with the button. */}
+        {folderFilled && <Box sx={{ px: 3, pt: 1 }}><FilledFolderWarning /></Box>}
         <DialogActions>
           <Button onClick={onClose} disabled={submitting}>
             Cancel
@@ -246,7 +255,7 @@ function CreateDbDialog({
             onClick={handleSubmit}
             disabled={submitting || !isValid}
           >
-            {submitting ? <CircularProgress size={20} color="inherit" /> : "Confirm"}
+            {submitting ? <CircularProgress size={20} color="inherit" /> : folderFilled ? "Use this folder anyway" : "Confirm"}
           </Button>
         </DialogActions>
       </Dialog>
@@ -446,12 +455,15 @@ function DatabaseSection({ status, onMutate }: DatabaseSectionProps) {
           >
             Remove from list only
           </Button>
+          <Typography variant="body2" color="warning.main">
+            This deletes everything in the folder, including any original images you keep there.
+          </Typography>
           <Button
             variant="contained"
             color="warning"
             onClick={() => handleRemoveConfirm(true)}
           >
-            Remove and delete file (irreversible)
+            Delete the whole folder (irreversible)
           </Button>
           <Button onClick={() => setRemoveTarget(null)}>
             Cancel

@@ -26,6 +26,7 @@ interface ComputerFormDialogProps {
   item: Computer | null;
   onClose: () => void;
   onSaved: () => void;
+  defaultMine?: boolean;
 }
 
 interface FormState {
@@ -58,6 +59,7 @@ export default function ComputerFormDialog({
   item,
   onClose,
   onSaved,
+  defaultMine = false,
 }: ComputerFormDialogProps) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -71,10 +73,10 @@ export default function ComputerFormDialog({
   useEffect(() => {
     if (open) {
       setForm(item ? computerToForm(item) : emptyForm());
-      setIsMine(item?.is_mine ?? false);
+      setIsMine(item?.is_mine ?? defaultMine);
       setErrors({});
     }
-  }, [open, item]);
+  }, [open, item, defaultMine]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));

@@ -533,6 +533,8 @@ def temperature_all(value: float, from_unit: str) -> tuple[float, float, float]:
         c = value - 273.15
     else:
         raise ValueError(f"Unknown temperature unit: {from_unit}")
+    if c < -273.15:
+        raise ValueError("Temperature cannot be below absolute zero (0 K).")
     f = c * 9.0 / 5.0 + 32.0
     k = c + 273.15
     return c, f, k

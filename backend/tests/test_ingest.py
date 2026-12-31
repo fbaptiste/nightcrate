@@ -547,6 +547,26 @@ class TestFolderBinding:
         dup = await client.post(f"/api/projects/{pid}/folders", json={"path": "/data/a"})
         assert dup.status_code == 409
 
+    async def test_removal_checks_catalog_under_lock(self, client, tmp_path):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "capture"
+        folder.mkdir()
+        bound = await _bind_folder(client, pid, folder)
+        url = f"{base}/folders/{bound['id']}"
+        _write_fits(folder / "light.fits", imagetyp="LIGHT")
+        await client.post(f"{base}/ingest")
+        refused = await client.delete(url + "?confirmed=false")
+        assert refused.status_code == 409
+        assert refused.json()["detail"]["code"] == "cataloged_folder"
+        assert (await client.get(f"{base}/catalog/summary")).json()["lights"] == 1
+        assert (await client.delete(url + "?confirmed=true")).status_code == 204
+        assert (folder / "light.fits").exists()
+        empty = await _bind_folder(client, pid, tmp_path / "empty")
+        assert (
+            await client.delete(f"{base}/folders/{empty['id']}?confirmed=false")
+        ).status_code == 204
+
     async def test_remove_folder(self, client):
         pid = await _make_project(client, "FolderProj4")
         r = await client.post(f"/api/projects/{pid}/folders", json={"path": "/data/a"})
@@ -717,6 +737,886 @@ class TestFolderBinding:
 
 
 class TestIngestEndToEnd:
+    @pytest.mark.parametrize("archived", [False, True])
+    async def test_incomplete_fits_is_cataloged_and_reported(self, client, tmp_path, archived):
+        import json
+
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "source"
+        folder.mkdir()
+        path = folder / "light.fits"
+        _write_fits(path, imagetyp="LIGHT")
+        path.write_bytes(path.read_bytes()[:2890])
+        if archived:
+            folder = tmp_path / "night.zip"
+            with zipfile.ZipFile(folder, "w") as zf:
+                zf.write(path, "light.fits")
+        await _bind_folder(client, pid, folder)
+        run = (await client.post(f"{base}/ingest")).json()
+        assert (await client.get(f"{base}/catalog/summary")).json()["lights"] == 1
+        assert run["errors_count"] == 1 and "incomplete" in run["first_error"]
+        async with get_db() as conn:
+            cursor = await conn.execute(
+                "SELECT errors_json FROM ingestion_run WHERE id=?", (run["run_id"],)
+            )
+            problems = json.loads((await cursor.fetchone())[0])
+        assert problems[0]["path"] == (f"{folder}::light.fits" if archived else str(path))
+        assert "incomplete" in problems[0]["error"]
+
+    @pytest.mark.parametrize("move", ["file", "folder", "archive", "copy", "offline"])
+    async def test_rescan_prefers_available_copy(self, client, tmp_path, move):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        root = tmp_path / "source"
+        root.mkdir()
+        original = root / "a.fits"
+        if move == "folder":
+            original = root / "a" / "light.fits"
+            original.parent.mkdir()
+        _write_fits(original, imagetyp="DARK")
+        data = original.read_bytes()
+        archive = tmp_path / "night.zip"
+        if move == "archive":
+            with zipfile.ZipFile(archive, "w") as zf:
+                zf.writestr("a.fits", data)
+            await _bind_folder(client, pid, archive)
+        else:
+            await _bind_folder(client, pid, root)
+        await client.post(f"{base}/ingest")
+        frame = (await client.get(f"{base}/catalog/frames")).json()["rows"][0]
+        new = root / "z.fits"
+        if move == "archive":
+            with zipfile.ZipFile(archive, "w") as zf:
+                zf.writestr("z.fits", data)
+            expected = f"{archive}::z.fits"
+        elif move == "folder":
+            original.parent.rename(root / "z")
+            new = root / "z" / "light.fits"
+            expected = str(new)
+        elif move == "offline":
+            root.rename(tmp_path / "disconnected")
+            new = tmp_path / "online" / "z.fits"
+            new.parent.mkdir()
+            new.write_bytes(data)
+            await _bind_folder(client, pid, new.parent)
+            expected = str(new)
+        elif move == "copy":
+            new.write_bytes(data)
+            expected = str(original)
+        else:
+            original.rename(new)
+            expected = str(new)
+        await client.post(f"{base}/ingest")
+        rows = (await client.get(f"{base}/catalog/frames")).json()["rows"]
+        assert [(r["id"], r["path"]) for r in rows] == [(frame["id"], expected)]
+        assert (
+            await client.get(f"{base}/catalog/frames/{frame['id']}/thumbnail")
+        ).status_code == 200
+        if move == "copy":
+            original.unlink()
+        result = await client.post(f"{base}/catalog/analyze", json={"frame_ids": [frame["id"]]})
+        assert result.json()["analyzed"] == 1
+        if move == "offline":
+            async with get_db() as conn:
+                cursor = await conn.execute(
+                    "SELECT path FROM file_location WHERE project_id=?", (pid,)
+                )
+                assert {r["path"] for r in await cursor.fetchall()} == {str(original), str(new)}
+
+    async def test_failed_reanalysis_preserves_quality(self, client, tmp_path):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "source"
+        folder.mkdir()
+        path = folder / "light.fits"
+        _write_fits(path, imagetyp="LIGHT")
+        await _bind_folder(client, pid, folder)
+        await client.post(f"{base}/ingest")
+        frame = (await client.get(f"{base}/catalog/frames")).json()["rows"][0]
+        body = {"frame_ids": [frame["id"]], "force": True}
+        assert (await client.post(f"{base}/catalog/analyze", json=body)).json()["analyzed"] == 1
+        before = (await client.get(f"{base}/catalog/frames")).json()["rows"][0]
+        assert before["median_adu"] is not None
+        path.unlink()
+        result = (await client.post(f"{base}/catalog/analyze", json=body)).json()
+        assert result["unreadable"] == 1 and str(path) in result["errors"][0]
+        assert (await client.get(f"{base}/catalog/frames")).json()["rows"][0] == before
+
+    async def test_reanalysis_never_measures_another_file(self, client, tmp_path):
+        """One recorded copy is offline and the other place now holds a new file."""
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "source"
+        folder.mkdir()
+        first, second = folder / "a.fits", folder / "b.fits"
+        _write_fits(first, imagetyp="LIGHT")
+        second.write_bytes(first.read_bytes())
+        await _bind_folder(client, pid, folder)
+        await client.post(f"{base}/ingest")
+        frame = (await client.get(f"{base}/catalog/frames")).json()["rows"][0]
+        body = {"frame_ids": [frame["id"]], "force": True}
+        assert (await client.post(f"{base}/catalog/analyze", json=body)).json()["analyzed"] == 1
+        before = (await client.get(f"{base}/catalog/frames")).json()["rows"][0]
+
+        first.unlink()
+        _write_fits(second, imagetyp="LIGHT", exptime=77)
+        result = (await client.post(f"{base}/catalog/analyze", json=body)).json()
+        assert (result["analyzed"], result["unreadable"]) == (0, 1)
+        assert (await client.get(f"{base}/catalog/frames")).json()["rows"][0] == before
+
+    def test_a_file_swapped_while_measuring_is_not_used(self, tmp_path, monkeypatch):
+        from nightcrate.api import ingest
+        from nightcrate.services.ingest_scanner import path_content_hash
+
+        path, other = tmp_path / "a.fits", tmp_path / "b.fits"
+        _write_fits(path, imagetyp="LIGHT")
+        _write_fits(other, imagetyp="LIGHT", exptime=77)
+        digest = path_content_hash(str(path))
+        real = ingest.analyze_frame_file
+        assert ingest._analyze_copies([str(path)], digest, False)["median_adu"] is not None
+
+        def swap_then_measure(name, with_stars):
+            other.replace(path)
+            return real(name, with_stars)
+
+        monkeypatch.setattr(ingest, "analyze_frame_file", swap_then_measure)
+        out = ingest._analyze_copies([str(path)], digest, False)
+        assert "has changed" in out["error"]
+
+    async def test_a_half_copied_file_keeps_the_exposure_it_overwrites(self, client, tmp_path):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "source"
+        folder.mkdir()
+        path = folder / "light.fits"
+        _write_fits(path, imagetyp="LIGHT", exptime=30)
+        await _bind_folder(client, pid, folder)
+        await client.post(f"{base}/ingest")
+        frame = (await client.get(f"{base}/catalog/frames")).json()["rows"][0]
+        body = {"frame_ids": [frame["id"]], "force": True}
+        await client.post(f"{base}/catalog/analyze", json=body)
+        before = (await client.get(f"{base}/catalog/frames")).json()["rows"]
+        assert before[0]["median_adu"] is not None
+
+        async def status() -> str:
+            async with get_db() as conn:
+                cursor = await conn.execute(
+                    "SELECT last_verified_status FROM file_location WHERE project_id=?", (pid,)
+                )
+                return (await cursor.fetchone())[0]
+
+        assert await status() == "ok"
+        _write_fits(path, imagetyp="LIGHT", exptime=90)
+        whole = path.read_bytes()
+        path.write_bytes(whole[:2890])
+        run = (await client.post(f"{base}/ingest")).json()
+        assert "incomplete" in run["first_error"]
+        assert (await client.get(f"{base}/catalog/frames")).json()["rows"] == before
+        assert await status() == "hash_mismatch"
+
+        path.write_bytes(whole)
+        run = (await client.post(f"{base}/ingest")).json()
+        assert run["errors_count"] == 0
+        rows = (await client.get(f"{base}/catalog/frames")).json()["rows"]
+        assert [(r["id"], r["exposure_seconds"], r["median_adu"]) for r in rows] == [
+            (frame["id"], 90, None)
+        ]
+        assert await status() == "ok"
+
+    async def test_single_folder_replacement_links_existing_hash(self, client, tmp_path):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        a, b = tmp_path / "first", tmp_path / "second"
+        a.mkdir()
+        b.mkdir()
+        path, other = a / "a.fits", b / "b.fits"
+        _write_fits(path, imagetyp="LIGHT", exptime=30)
+        _write_fits(other, imagetyp="LIGHT", exptime=90)
+        bound = await _bind_folder(client, pid, a)
+        await _bind_folder(client, pid, b)
+        await client.post(f"{base}/ingest")
+        rows = (await client.get(f"{base}/catalog/frames")).json()["rows"]
+        path.write_bytes(other.read_bytes())
+        run = (await client.post(f"{base}/ingest?folder_id={bound['id']}")).json()
+        assert (run["files_scanned"], run["subs_inserted"], run["subs_updated"]) == (1, 0, 1)
+        assert (await client.get(f"{base}/catalog/summary")).json()["lights"] == 1
+        async with get_db() as conn:
+            links = await (
+                await conn.execute(
+                    "SELECT path, sub_frame_id FROM file_location WHERE project_id=? ORDER BY path",
+                    (pid,),
+                )
+            ).fetchall()
+            assert [tuple(link) for link in links] == [
+                (str(path), rows[1]["id"]),
+                (str(other), rows[1]["id"]),
+            ]
+        batches = (await client.get(f"{base}/sessions")).json()
+        assert [(s["num_subs"], s["exposure_seconds"]) for s in batches] == [(1, 90)]
+
+    @pytest.mark.parametrize("cancel", [False, True])
+    async def test_interrupted_replacement_keeps_original(
+        self, client, tmp_path, monkeypatch, cancel
+    ):
+        import asyncio
+
+        from nightcrate.api import ingest
+
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "images"
+        folder.mkdir()
+        path = folder / "light.fits"
+        _write_fits(path, imagetyp="LIGHT")
+        await _bind_folder(client, pid, folder)
+        await client.post(f"{base}/ingest")
+        before = (await client.get(f"{base}/catalog/frames")).json()
+        _write_fits(path, imagetyp="LIGHT", extra={"NCOMBINE": 5})
+
+        async def interrupt(*args, **kwargs):
+            if cancel:
+                raise asyncio.CancelledError
+            raise RuntimeError("failed folder")
+
+        monkeypatch.setattr(ingest, "_reconcile_uncataloged", interrupt)
+        if cancel:
+            with pytest.raises(asyncio.CancelledError):
+                await client.post(f"{base}/ingest")
+        else:
+            run = (await client.post(f"{base}/ingest")).json()
+            assert (run["errors_count"], run["files_scanned"]) == (1, 0)
+        assert (await client.get(f"{base}/catalog/frames")).json() == before
+        assert (await client.get(f"{base}/catalog/summary")).json()["processed"] == 0
+
+    async def test_cancel_grouping_rolls_back_replacement_and_sweep(
+        self, client, tmp_path, monkeypatch
+    ):
+        import asyncio
+
+        from nightcrate.api import ingest
+
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "images"
+        folder.mkdir()
+        path = folder / "light.fits"
+        _write_fits(path, imagetyp="LIGHT", exptime=300)
+        await _bind_folder(client, pid, folder)
+        await client.post(f"{base}/ingest")
+        frames = (await client.get(f"{base}/catalog/frames")).json()
+        fid = frames["rows"][0]["id"]
+        original_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+        _write_fits(path, imagetyp="LIGHT", extra={"NCOMBINE": 5})
+        _write_fits(folder / "new.fits", imagetyp="LIGHT", exptime=90)
+
+        async def cancel_grouping(conn, project_id, tz_name):
+            cursor = await conn.execute(
+                "SELECT sub_frame_id, processed_image_id FROM file_location "
+                "WHERE project_id=? AND path=?",
+                (project_id, str(path)),
+            )
+            link = await cursor.fetchone()
+            assert link["sub_frame_id"] is None and link["processed_image_id"] is not None
+            cursor = await conn.execute("SELECT id FROM sub_frame WHERE id=?", (fid,))
+            assert await cursor.fetchone() is None
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(ingest, "assign_rigs_and_sessions", cancel_grouping)
+        with pytest.raises(asyncio.CancelledError):
+            await client.post(f"{base}/ingest")
+        assert (await client.get(f"{base}/catalog/frames")).json()["total"] == 2
+        summary = (await client.get(f"{base}/catalog/summary")).json()
+        assert (summary["lights"], summary["processed"], summary["total_files"]) == (2, 0, 2)
+        batches = (await client.get(f"{base}/sessions")).json()
+        assert [(b["num_subs"], b["exposure_seconds"]) for b in batches] == [(1, 300)]
+        async with get_db() as conn:
+            cursor = await conn.execute(
+                "SELECT category, file_hash, sub_frame_id, processed_image_id FROM file_location "
+                "WHERE project_id=? AND path=?",
+                (pid, str(path)),
+            )
+            assert tuple(await cursor.fetchone()) == ("sub_frame", original_hash, fid, None)
+            cursor = await conn.execute(
+                "SELECT status, files_scanned, subs_inserted, subs_updated, subs_skipped, "
+                "errors_count FROM ingestion_run WHERE project_id=? ORDER BY id DESC LIMIT 1",
+                (pid,),
+            )
+            assert tuple(await cursor.fetchone()) == ("cancelled", 2, 1, 0, 0, 0)
+
+    @pytest.mark.parametrize(
+        ("original", "corrected"), [("light", None), ("light", "dark"), ("dark", "light")]
+    )
+    async def test_late_quality_result_cannot_restore_replaced_measurements(
+        self, client, tmp_path, monkeypatch, original, corrected
+    ):
+        from nightcrate.api import ingest
+
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "images"
+        folder.mkdir()
+        path = folder / "light.fits"
+        _write_fits(path, imagetyp=original.upper())
+        await _bind_folder(client, pid, folder)
+        await client.post(f"{base}/ingest")
+        frame = (await client.get(f"{base}/catalog/frames")).json()["rows"][0]
+
+        async def replace_during_analysis(todo, n_workers):
+            assert todo[0]["frame_type"] == original
+            if corrected:
+                response = await client.patch(
+                    f"{base}/catalog/frames/{frame['id']}/classification",
+                    json={"frame_type": corrected},
+                )
+                assert response.status_code == 200
+            else:
+                _write_fits(path, imagetyp="LIGHT", exptime=60)
+                await client.post(f"{base}/ingest")
+            return [
+                {
+                    "hfr": 2 if original == "light" else None,
+                    "star_count": 9 if original == "light" else None,
+                    "median_adu": 50,
+                    "background_adu": 30,
+                    "snr_estimate": 3,
+                    "status": "ok",
+                    "quality_units": "adu",
+                }
+            ]
+
+        monkeypatch.setattr(ingest, "_analyze_in_pool", replace_during_analysis)
+        result = await client.post(f"{base}/catalog/analyze", json={"frame_ids": [frame["id"]]})
+        assert result.json()["skipped"] == 1
+        row = (await client.get(f"{base}/catalog/frames")).json()["rows"][0]
+        assert row["frame_type"] == (corrected or original)
+        pending = (await client.get(f"{base}/catalog/analyze/pending")).json()
+        assert pending["frame_ids"] == [frame["id"]]
+        assert (row["id"], row["exposure_seconds"], row["hfr"], row["quality_analyzed_at"]) == (
+            frame["id"],
+            frame["exposure_seconds"] if corrected else 60,
+            None,
+            None,
+        )
+
+    @pytest.mark.parametrize("change", ["reset", "rename", "infer", "unchanged"])
+    async def test_same_hash_quality_follows_effective_type(self, client, tmp_path, change):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "images"
+        folder.mkdir()
+        path = folder / "dark.fits"
+        _write_fits(path, imagetyp="DARK", exptime=2)
+        if change == "rename":
+            with fits.open(path, mode="update") as hdus:
+                del hdus[0].header["IMAGETYP"]
+                del hdus[0].header["OBJECT"]
+        if change == "unchanged":
+            _write_fits(folder / "flat.fits", imagetyp="FLAT", exptime=2)
+        await _bind_folder(client, pid, folder)
+        await client.post(f"{base}/ingest")
+        frame = (await client.get(f"{base}/catalog/frames")).json()["rows"][0]
+        assert frame["frame_type"] == ("dark_flat" if change == "unchanged" else "dark")
+        fid = frame["id"]
+        correction = f"{base}/catalog/frames/{fid}/classification"
+        if change == "reset":
+            assert (await client.patch(correction, json={"frame_type": "light"})).status_code == 200
+        async with get_db() as conn:
+            await conn.execute(
+                "UPDATE sub_frame SET hfr=2, star_count=10, snr_estimate=3, median_adu=50, "
+                "background_adu=30, quality_units='adu', quality_method=2, quality_status='ok', "
+                "quality_analyzed_at='2026-03-16', quality_error='old' WHERE id=?",
+                (fid,),
+            )
+            await conn.commit()
+        if change == "reset":
+            response = await client.patch(correction, json={"reset_to_auto": ["frame_type"]})
+            assert response.status_code == 200
+        elif change == "rename":
+            path.rename(folder / "light.fits")
+        elif change == "infer":
+            _write_fits(folder / "flat.fits", imagetyp="FLAT", exptime=2)
+        run = (await client.post(f"{base}/ingest")).json()
+        assert run["errors_count"] == 0
+        async with get_db() as conn:
+            cursor = await conn.execute("SELECT * FROM sub_frame WHERE id=?", (fid,))
+            row = await cursor.fetchone()
+        assert row["frame_type"] == {"reset": "dark", "rename": "light"}.get(change, "dark_flat")
+        assert (row["median_adu"], row["background_adu"], row["quality_units"]) == (50, 30, "adu")
+        assert row["quality_method"] == 2
+        for field in (
+            "hfr",
+            "star_count",
+            "snr_estimate",
+            "quality_status",
+            "quality_error",
+            "quality_analyzed_at",
+        ):
+            if change == "unchanged":
+                assert row[field] is not None
+            else:
+                assert row[field] is None
+
+    async def test_swapped_paths_follow_hashes(self, client, tmp_path):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "images"
+        folder.mkdir()
+        a, b = folder / "a.fits", folder / "b.fits"
+        _write_fits(a, imagetyp="LIGHT", exptime=30)
+        _write_fits(b, imagetyp="LIGHT", exptime=90)
+        await _bind_folder(client, pid, folder)
+        await client.post(f"{base}/ingest")
+        first = (await client.get(f"{base}/catalog/frames")).json()["rows"]
+        a_id, b_id = [row["id"] for row in first]
+        a_bytes, b_bytes = a.read_bytes(), b.read_bytes()
+        a.write_bytes(b_bytes)
+        b.write_bytes(a_bytes)
+        run = (await client.post(f"{base}/ingest")).json()
+        assert (run["subs_inserted"], run["subs_updated"]) == (0, 2)
+        rows = (await client.get(f"{base}/catalog/frames")).json()["rows"]
+        assert [(r["path"], r["id"], r["exposure_seconds"]) for r in rows] == [
+            (str(a), b_id, 90),
+            (str(b), a_id, 30),
+        ]
+        batches = (await client.get(f"{base}/sessions")).json()
+        await client.post(f"{base}/ingest")
+        assert (await client.get(f"{base}/catalog/frames")).json()["rows"] == rows
+        assert (await client.get(f"{base}/sessions")).json() == batches
+        assert (await client.get(f"{base}/catalog/summary")).json()["lights"] == 2
+
+    @pytest.mark.parametrize("copy_first", [False, True])
+    async def test_rename_or_copy_across_folders(self, client, tmp_path, copy_first):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        a, b = tmp_path / "first", tmp_path / "second"
+        a.mkdir()
+        b.mkdir()
+        original = a / "light.fits"
+        other = b / "another.fits"
+        _write_fits(original, imagetyp="LIGHT", exptime=120)
+        bound = await _bind_folder(client, pid, a)
+        await _bind_folder(client, pid, b)
+        await client.post(f"{base}/ingest")
+        old = (await client.get(f"{base}/catalog/frames")).json()["rows"][0]
+        if copy_first:
+            other.write_bytes(original.read_bytes())
+            await client.post(f"{base}/ingest")
+            assert (await client.get(f"{base}/catalog/summary")).json()["lights"] == 1
+            other.unlink()
+        else:
+            original.rename(other)
+        _write_fits(original, imagetyp="LIGHT", exptime=60)
+        scope = f"?folder_id={bound['id']}" if copy_first else ""
+        run = (await client.post(f"{base}/ingest{scope}")).json()
+        assert run["subs_inserted"] == 1
+        assert (await client.get(f"{base}/catalog/summary")).json()["lights"] == 2
+        rows = (await client.get(f"{base}/catalog/frames")).json()["rows"]
+        assert [(r["path"], r["exposure_seconds"]) for r in rows] == [
+            (str(original), 60),
+            (str(other), 120),
+        ]
+        assert rows[1]["id"] == old["id"]
+        assert rows[0]["id"] != old["id"]
+        batches = (await client.get(f"{base}/sessions")).json()
+        assert sorted((s["num_subs"], s["exposure_seconds"]) for s in batches) == [
+            (1, 60),
+            (1, 120),
+        ]
+
+    async def test_missing_offline_and_unreadable_locations_survive(self, client, tmp_path):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "images"
+        folder.mkdir()
+        a, b = folder / "a.fits", folder / "b.fits"
+        _write_fits(a, imagetyp="LIGHT")
+        _write_fits(b, imagetyp="LIGHT")
+        await _bind_folder(client, pid, folder)
+        await client.post(f"{base}/ingest")
+        rows = (await client.get(f"{base}/catalog/frames")).json()["rows"]
+        a.unlink()
+        b.write_bytes(b"bad FITS")
+        for offline in (False, True):
+            if offline:
+                folder.rename(tmp_path / "offline")
+            run = (await client.post(f"{base}/ingest")).json()
+            assert run["errors_count"] == 1
+            assert (await client.get(f"{base}/catalog/frames")).json()["rows"] == rows
+            assert (await client.get(f"{base}/catalog/summary")).json()["lights"] == 2
+
+    async def test_sub_master_replacement_and_back(self, client, tmp_path):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "images"
+        folder.mkdir()
+        path = folder / "image.fits"
+        await _bind_folder(client, pid, folder)
+        master_id = None
+        for count in (None, 5, 8, None):
+            _write_fits(path, imagetyp="LIGHT", extra={"NCOMBINE": count} if count else None)
+            run = (await client.post(f"{base}/ingest")).json()
+            assert run["errors_count"] == 0
+            summary = (await client.get(f"{base}/catalog/summary")).json()
+            assert (summary["lights"], summary["processed"], summary["total_files"]) == (
+                int(count is None),
+                int(count is not None),
+                1,
+            )
+            async with get_db() as conn:
+                link = await (
+                    await conn.execute(
+                        "SELECT sub_frame_id, processed_image_id FROM file_location "
+                        "WHERE project_id=?",
+                        (pid,),
+                    )
+                ).fetchone()
+                if count:
+                    assert link["sub_frame_id"] is None
+                    master = (await client.get(f"{base}/catalog/masters")).json()["rows"][0]
+                    assert master["ncombine"] == count
+                    assert master["id"] == link["processed_image_id"]
+                    if master_id:
+                        assert master["id"] == master_id
+                    master_id = master["id"]
+                else:
+                    assert link["processed_image_id"] is None
+                    assert link["sub_frame_id"] is not None
+                assert not await (await conn.execute("PRAGMA foreign_key_check")).fetchall()
+
+    @pytest.mark.parametrize(
+        ("category", "hash_source", "keep_sub", "keep_master"),
+        [
+            ("processed", "master", False, True),
+            ("sub_frame", "sub", True, False),
+            ("processed", "sub", True, True),
+            ("sub_frame", "missing", True, True),
+            ("other", "master", True, True),
+            ("processed", "both", True, True),
+        ],
+    )
+    async def test_offline_legacy_dual_links(
+        self, client, tmp_path, category, hash_source, keep_sub, keep_master
+    ):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        offline, online = tmp_path / "offline", tmp_path / "online"
+        offline.mkdir()
+        online.mkdir()
+        sub, master = offline / "sub.fits", offline / "master.fits"
+        _write_fits(sub, imagetyp="LIGHT", exptime=300)
+        _write_fits(master, imagetyp="LIGHT", extra={"NCOMBINE": 5})
+        _write_fits(online / "light.fits", imagetyp="LIGHT", exptime=90)
+        await _bind_folder(client, pid, offline)
+        bound = await _bind_folder(client, pid, online)
+        await client.post(f"{base}/ingest")
+        async with get_db() as conn:
+            cursor = await conn.execute(
+                "SELECT * FROM file_location WHERE project_id=? AND path IN (?,?)",
+                (pid, str(sub), str(master)),
+            )
+            links = {row["path"]: row for row in await cursor.fetchall()}
+            sub_id = links[str(sub)]["sub_frame_id"]
+            master_id = links[str(master)]["processed_image_id"]
+            digest = {
+                "sub": links[str(sub)]["file_hash"],
+                "master": links[str(master)]["file_hash"],
+                "both": links[str(master)]["file_hash"],
+                "missing": None,
+            }[hash_source]
+            if hash_source == "both":
+                await conn.execute(
+                    "UPDATE sub_frame SET content_hash=? WHERE id=?", (digest, sub_id)
+                )
+            await conn.execute("DELETE FROM file_location WHERE id=?", (links[str(sub)]["id"],))
+            await conn.execute(
+                "UPDATE file_location SET category=?, file_hash=?, sub_frame_id=? WHERE id=?",
+                (category, digest, sub_id, links[str(master)]["id"]),
+            )
+            await conn.commit()
+        offline.rename(tmp_path / "disconnected")
+        run = (await client.post(f"{base}/ingest?folder_id={bound['id']}")).json()
+        assert run["errors_count"] == 0
+        summary = (await client.get(f"{base}/catalog/summary")).json()
+        assert (summary["lights"], summary["processed"]) == (1 + keep_sub, int(keep_master))
+        batches = (await client.get(f"{base}/sessions")).json()
+        assert sum(s["num_subs"] * s["exposure_seconds"] for s in batches) == (
+            390 if keep_sub else 90
+        )
+        async with get_db() as conn:
+            cursor = await conn.execute(
+                "SELECT sub_frame_id, processed_image_id FROM file_location WHERE id=?",
+                (links[str(master)]["id"],),
+            )
+            assert tuple(await cursor.fetchone()) == (
+                sub_id if keep_sub else None,
+                master_id if keep_master else None,
+            )
+
+    async def test_ambiguous_dual_link_keeps_corrections_off_a_new_exposure(self, client, tmp_path):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "images"
+        folder.mkdir()
+        sub, master = folder / "sub.fits", folder / "master.fits"
+        _write_fits(sub, imagetyp="LIGHT", exptime=300)
+        _write_fits(master, imagetyp="LIGHT", extra={"NCOMBINE": 5})
+        await _bind_folder(client, pid, folder)
+        await client.post(f"{base}/ingest")
+        async with get_db() as conn:
+            await conn.execute(
+                "UPDATE sub_frame SET frame_type='dark', frame_type_source='user' "
+                "WHERE project_id=?",
+                (pid,),
+            )
+            cursor = await conn.execute(
+                "SELECT sub_frame_id FROM file_location WHERE path=?", (str(sub),)
+            )
+            sub_id = (await cursor.fetchone())[0]
+            await conn.execute("DELETE FROM file_location WHERE path=?", (str(sub),))
+            # Without a stored hash, nothing says which image the path held.
+            await conn.execute(
+                "UPDATE file_location SET sub_frame_id=?, file_hash=NULL WHERE path=?",
+                (sub_id, str(master)),
+            )
+            await conn.commit()
+        sub.unlink()
+        _write_fits(master, imagetyp="LIGHT", exptime=90)
+        await client.post(f"{base}/ingest")
+        summary = (await client.get(f"{base}/catalog/summary")).json()
+        assert (summary["lights"], summary["processed"], summary["total_files"]) == (1, 0, 1)
+
+    async def test_cancel_during_folder_commit_reports_what_was_saved(
+        self, client, tmp_path, monkeypatch
+    ):
+        import asyncio
+
+        import aiosqlite
+
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "images"
+        folder.mkdir()
+        _write_fits(folder / "light.fits", imagetyp="LIGHT")
+        await _bind_folder(client, pid, folder)
+        original = aiosqlite.Connection.commit
+        scan = None
+        cancelled = False
+
+        async def cancel_then_commit(conn):
+            nonlocal cancelled
+            cursor = await conn.execute("SELECT COUNT(*) FROM sub_frame")
+            if (await cursor.fetchone())[0] and not cancelled:
+                cancelled = True
+                asyncio.get_running_loop().call_soon(scan.cancel)
+            await original(conn)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(aiosqlite.Connection, "commit", cancel_then_commit)
+            scan = asyncio.create_task(client.post(f"{base}/ingest"))
+            with pytest.raises(asyncio.CancelledError):
+                await scan
+        async with get_db() as conn:
+            cursor = await conn.execute("SELECT COUNT(*) FROM sub_frame WHERE project_id=?", (pid,))
+            saved = (await cursor.fetchone())[0]
+            cursor = await conn.execute(
+                "SELECT status, files_scanned, subs_inserted FROM ingestion_run WHERE project_id=?",
+                (pid,),
+            )
+            assert (saved, *await cursor.fetchone()) == (1, "cancelled", 1, 1)
+
+    @pytest.mark.parametrize("connected", [False, True])
+    async def test_cancel_grouping_keeps_legacy_dual_links(
+        self, client, tmp_path, monkeypatch, connected
+    ):
+        import asyncio
+
+        from nightcrate.api import ingest
+
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        archive, online = tmp_path / "archive", tmp_path / "online"
+        archive.mkdir()
+        online.mkdir()
+        sub, master = archive / "sub.fits", archive / "master.fits"
+        _write_fits(sub, imagetyp="LIGHT", exptime=300)
+        _write_fits(master, imagetyp="LIGHT", extra={"NCOMBINE": 5})
+        _write_fits(online / "light.fits", imagetyp="LIGHT", exptime=90)
+        await _bind_folder(client, pid, archive)
+        await _bind_folder(client, pid, online)
+        await client.post(f"{base}/ingest")
+        async with get_db() as conn:
+            cursor = await conn.execute(
+                "SELECT sub_frame_id FROM file_location WHERE project_id=? AND path=?",
+                (pid, str(sub)),
+            )
+            sub_id = (await cursor.fetchone())[0]
+            await conn.execute("DELETE FROM file_location WHERE path=?", (str(sub),))
+            await conn.execute(
+                "UPDATE file_location SET sub_frame_id=? WHERE path=?", (sub_id, str(master))
+            )
+            await conn.commit()
+        sub.unlink()
+        if not connected:
+            archive.rename(tmp_path / "disconnected")
+
+        async def links():
+            async with get_db() as conn:
+                cursor = await conn.execute(
+                    "SELECT sub_frame_id, processed_image_id FROM file_location "
+                    "WHERE project_id=? AND path=?",
+                    (pid, str(master)),
+                )
+                return tuple(await cursor.fetchone())
+
+        before = await links()
+        assert None not in before
+
+        async def cancel(*args):
+            raise asyncio.CancelledError
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ingest, "assign_rigs_and_sessions", cancel)
+            with pytest.raises(asyncio.CancelledError):
+                await client.post(f"{base}/ingest")
+        assert await links() == before
+
+        await client.post(f"{base}/ingest")
+        assert await links() == (None, before[1])
+        summary = (await client.get(f"{base}/catalog/summary")).json()
+        assert (summary["lights"], summary["processed"]) == (1, 1)
+
+    async def test_sweep_legacy_orphans_preserves_notes_and_manual_sessions(self, client, tmp_path):
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        folder = tmp_path / "images"
+        folder.mkdir()
+        _write_fits(folder / "light.fits", imagetyp="LIGHT")
+        _write_fits(folder / "master.fits", imagetyp="LIGHT", extra={"NCOMBINE": 3})
+        await _bind_folder(client, pid, folder)
+        await client.post(f"{base}/ingest")
+        manual = await client.post(
+            f"{base}/sessions",
+            json={
+                "line_name": "Ha",
+                "exposure_seconds": 60,
+                "num_subs": 4,
+                "session_date": "2026-03-15",
+                "notes": "Manual",
+            },
+        )
+        assert manual.status_code == 201, manual.text
+        async with get_db() as conn:
+            await conn.execute(
+                "INSERT INTO project_night_note(project_id,night_date,notes) "
+                "VALUES (?, '2026-03-15', 'Night')",
+                (pid,),
+            )
+            await conn.execute(
+                "UPDATE project SET cover_sub_frame_id = "
+                "(SELECT id FROM sub_frame WHERE project_id=?) WHERE id=?",
+                (pid, pid),
+            )
+            await conn.execute(
+                "UPDATE session SET conditions_notes='Conditions' WHERE project_id=?", (pid,)
+            )
+            await conn.execute(
+                "INSERT INTO session_event(session_id,event_utc,event_type,related_sub_frame_id) "
+                "SELECT session_id,date_obs_utc,'other',id FROM sub_frame WHERE project_id=?",
+                (pid,),
+            )
+            await conn.execute("DELETE FROM file_location WHERE project_id=?", (pid,))
+            await conn.commit()
+        for file in folder.iterdir():
+            file.unlink()
+        run = (await client.post(f"{base}/ingest")).json()
+        assert run["status"] == "completed"
+        assert (await client.get(f"{base}/catalog/summary")).json()["total_files"] == 0
+        assert (await client.get(f"{base}/sessions")).json() == [manual.json()]
+        async with get_db() as conn:
+            for query, expected in (
+                ("SELECT notes FROM project_night_note WHERE project_id=?", "Night"),
+                ("SELECT conditions_notes FROM session WHERE project_id=?", "Conditions"),
+                ("SELECT cover_sub_frame_id FROM project WHERE id=?", None),
+                (
+                    "SELECT related_sub_frame_id FROM session_event "
+                    "JOIN session ON session_id=session.id WHERE project_id=?",
+                    None,
+                ),
+            ):
+                assert (await (await conn.execute(query, (pid,))).fetchone())[0] == expected
+            assert not await (await conn.execute("PRAGMA foreign_key_check")).fetchall()
+
+    async def test_replaced_light_keeps_corrections_and_clears_quality(self, client, tmp_path):
+        from nightcrate.services.rig_setups import save_earlier_setup
+
+        pid = await _make_project(client)
+        base = f"/api/projects/{pid}"
+        path = tmp_path / "images" / "light.fits"
+        path.parent.mkdir()
+        _write_fits(path, imagetyp="LIGHT", filt="R")
+        async with get_db() as conn:
+            rig = await make_rig(conn, await make_equipment(conn), "Replacement rig")
+            await conn.commit()
+        await client.post(f"{base}/folders", json={"path": str(path.parent), "rig_id": rig})
+        await client.post(f"{base}/ingest")
+        frame = (await client.get(f"{base}/catalog/frames")).json()["rows"][0]
+        fid = frame["id"]
+        correction = await client.patch(
+            f"{base}/catalog/frames/{fid}/classification",
+            json={"frame_type": "light", "filter": "Ha"},
+        )
+        assert correction.status_code == 200, correction.text
+        async with get_db() as conn:
+            setup = await save_earlier_setup(conn, rig, until_at="2026-06-01T00:00:00Z")
+            await conn.execute(
+                "UPDATE sub_frame SET hfr=2, star_count=12, median_adu=100, background_adu=80, "
+                "snr_estimate=4, quality_status='ok', quality_units='adu', quality_method=2, "
+                "quality_analyzed_at='2026-03-16', quality_error='old' WHERE id=?",
+                (fid,),
+            )
+            await conn.commit()
+        _write_fits(path, imagetyp="FLAT", filt="B", exptime=120, extra={"GAIN": 75})
+        run = (await client.post(f"{base}/ingest")).json()
+        assert (run["subs_inserted"], run["subs_updated"]) == (0, 1)
+        summary = (await client.get(f"{base}/catalog/summary")).json()
+        assert (summary["lights"], summary["flats"], summary["total_files"]) == (1, 0, 1)
+        updated = (await client.get(f"{base}/catalog/frames")).json()["rows"][0]
+        assert updated["thumbnail_version"] != frame["thumbnail_version"]
+        assert updated["thumbnail_version"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        async with get_db() as conn:
+            row = await (
+                await conn.execute("SELECT * FROM sub_frame WHERE id=?", (fid,))
+            ).fetchone()
+            assert row["content_hash"] == hashlib.sha256(path.read_bytes()).hexdigest()
+            assert (row["frame_type"], row["filter_name_hint"], row["rig_id"]) == (
+                "light",
+                "Ha",
+                rig,
+            )
+            assert (row["exposure_seconds"], row["gain"]) == (120, 75)
+            for field in (
+                "hfr",
+                "star_count",
+                "median_adu",
+                "background_adu",
+                "snr_estimate",
+                "quality_status",
+                "quality_units",
+                "quality_method",
+                "quality_analyzed_at",
+                "quality_error",
+            ):
+                assert row[field] is None
+            batch = await (
+                await conn.execute(
+                    "SELECT num_subs, exposure_seconds, rig_setup_id FROM project_session "
+                    "WHERE project_id=? AND source='auto'",
+                    (pid,),
+                )
+            ).fetchall()
+            assert [tuple(b) for b in batch] == [(1, 120, setup)]
+
     async def test_damaged_xisf_is_listed_then_cleared_after_repair(self, client, tmp_path):
         from tests.test_xisf_io import _make_xisf
 
@@ -1988,3 +2888,15 @@ class TestClassificationRefinements:
         oa = (await client.get(f"/api/projects/{pa}/catalog/others")).json()["rows"]
         assert all(Path(r["path"]).is_relative_to(a) for r in oa if r["path"])
         assert all(not Path(r["path"]).is_relative_to(b) for r in oa if r["path"])
+
+
+def test_scan_summary_names_up_to_three_problems():
+    from nightcrate.api.ingest import _first_error
+
+    errors = [{"path": f"/data/{n}.fits", "error": f"Problem {n}."} for n in range(1, 6)]
+    assert _first_error([]) is None
+    assert _first_error(errors[:1]) == "1.fits: Problem 1"
+    assert _first_error(errors[:3]) == "1.fits: Problem 1; 2.fits: Problem 2; 3.fits: Problem 3"
+    assert _first_error(errors) == (
+        "1.fits: Problem 1; 2.fits: Problem 2; 3.fits: Problem 3; and 2 more"
+    )

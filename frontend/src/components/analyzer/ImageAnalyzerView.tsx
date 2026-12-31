@@ -1,6 +1,8 @@
+import { errorText } from "@/lib/errorText";
+import { captureDate } from "@/lib/captureDate";
+import { autoStretchMode } from "@/lib/stretch";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLocation } from "react-router-dom";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -38,7 +40,6 @@ import {
   extLabel,
   isVirtualPath,
   parsePath,
-  stfToStretch,
   type ImageStats,
   type HeaderCard,
   type PatternName,
@@ -53,6 +54,7 @@ import { ZoneOverlayMap } from "@/components/aberration/ZoneOverlayMap";
 
 import { SidebarSection } from "@/components/SidebarSection";
 import { FitsHeaderTable } from "@/components/fits/FitsHeaderTable";
+import { invalidateEditedHeader } from "@/lib/headerSave";
 import { FitsImage, type FitsImageHandle, type PixelInfo } from "@/components/fits/FitsImage";
 import { formatSize, formatSubExposure } from "@/components/projects/CatalogCards";
 import { HduSelector } from "@/components/fits/HduSelector";
@@ -72,7 +74,7 @@ import {
   type PlateSolveResult,
   type WcsParams,
 } from "@/api/plateSolve";
-import { ApiError, setActivity } from "@/api/client";
+import { setActivity } from "@/api/client";
 import DsoAnnotationOverlay from "@/components/plate-solve/DsoAnnotationOverlay";
 import { CHANNEL_COLOR_ARRAY, CHANNEL_COLORS, LUMINOSITY_COLOR } from "@/lib/channelColors";
 import { findColorName, rgbToHex } from "@/lib/colorName";
@@ -83,9 +85,11 @@ import InferredPill from "@/components/common/InferredPill";
 import { qualityLevelText } from "@/components/projects/catalogMarkers";
 import {
   analyzerImageKey,
+  initialHdu,
   inspectorLabel,
   imageInfoFields,
   metadataGroups,
+  patternForExtension,
   patternOptions,
   pixelPlaceholderData,
   showPatternChoicePill,
@@ -175,15 +179,12 @@ const IMAGE_COMMENTARY = [
 const QUALITY_START_DELAY_MS = 500;
 
 function apiErrorDetail(error: unknown): string {
-  if (error instanceof ApiError && typeof error.detail === "string" && error.detail) {
-    return error.detail;
-  }
-  return error instanceof Error ? error.message : String(error);
+  return errorText(error, "Could not read the image.");
 }
 
 function formatDateObs(raw: string | null): string | null {
   if (!raw) return null;
-  const d = new Date(raw.endsWith("Z") ? raw : raw + "Z");
+  const d = captureDate(raw);
   if (isNaN(d.getTime())) return raw;
   return new Intl.DateTimeFormat(undefined, {
     year: "numeric", month: "short", day: "numeric",
@@ -225,6 +226,7 @@ function applyAutoStf(
 }
 
 export interface ImageAnalyzerViewProps {
+  active: boolean;
   /** Controlled. "" means nothing is open. Changing it resets per-file state. */
   path: string;
   /** Label for virtual/project paths (drives the status bar + activity label). */
@@ -250,6 +252,7 @@ function statisticsLevel(v: number, units: string): string {
 }
 
 export default function ImageAnalyzerView({
+  active,
   path,
   displayName,
   toolbarStart,
@@ -259,7 +262,6 @@ export default function ImageAnalyzerView({
   suggestedPattern,
 }: ImageAnalyzerViewProps) {
   const queryClient = useQueryClient();
-  const location = useLocation();
   // Per-file state. This was a module-level Zustand store until v0.41.1, purely
   // so it would "survive navigation" — but AppShell's PersistentPages mounts
   // this page once and only ever toggles `display`, so it never unmounts and
@@ -269,7 +271,18 @@ export default function ImageAnalyzerView({
   // PERSISTENT_ROUTES — give it a real route element and this state resets on
   // every navigation.
   const activePath = path;
-  const [selectedHdu, setSelectedHdu] = useState(0);
+  const extensionsQuery = useQuery({
+    queryKey: ["extensions", activePath],
+    queryFn: () => fetchExtensions(activePath),
+    enabled: activePath !== "",
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
+  const extensions = extensionsQuery.data ?? [];
+  const [choice, setChoice] = useState<{ path: string; hdu: number } | null>(null);
+  if (choice && choice.path !== activePath) setChoice(null);
+  const selectedHdu = choice?.path === activePath ? choice.hdu : initialHdu(extensions);
+  const selectedExtInfo = extensions.find((h) => h.index === selectedHdu);
   const [tab, setTab] = useState(0);
   const [linked, setLinked] = useState<StretchParams>({ ...DEFAULT_STRETCH });
   const [perChannel, setPerChannel] = useState<
@@ -290,7 +303,8 @@ export default function ImageAnalyzerView({
   const [patternChoice, setPatternChoice] = useState<PatternChoice | null>(null);
   const patternImageKey = analyzerImageKey(activePath, selectedHdu);
   const [patternChoiceFor, setPatternChoiceFor] = useState(patternImageKey);
-  if (shouldResetPatternChoice(patternChoiceFor, activePath, selectedHdu)) {
+  const allowedPattern = patternForExtension(selectedExtInfo, patternChoice);
+  if (shouldResetPatternChoice(patternChoiceFor, activePath, selectedHdu) || allowedPattern !== patternChoice) {
     setPatternChoiceFor(patternImageKey);
     setPatternChoice(null);
     setAppliedDefaultsFor("");
@@ -324,17 +338,9 @@ export default function ImageAnalyzerView({
   const [selectedSquare, setSelectedSquare] = useState<SampleSquare | null>(null);
   const [customSquares, setCustomSquares] = useState<SampleSquare[] | null>(null);
 
-  const extensionsQuery = useQuery({
-    queryKey: ["extensions", activePath],
-    queryFn: () => fetchExtensions(activePath),
-    enabled: activePath !== "",
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-  });
-
   // Whether the active file supports stretch — authoritative, from backend
-  const hasStretch = extensionsQuery.data?.[0]?.supports_stretch === true;
-  const activePattern: PatternName | undefined = patternChoice || undefined;
+  const hasStretch = selectedExtInfo?.has_image === true && selectedExtInfo.supports_stretch === true;
+  const activePattern: PatternName | undefined = allowedPattern || undefined;
 
   const statsHistogramQuery = useQuery({
     queryKey: ["stats-histogram", activePath, selectedHdu, activePattern],
@@ -390,7 +396,7 @@ export default function ImageAnalyzerView({
   const headerQuery = useQuery({
     queryKey: ["header", activePath, selectedHdu],
     queryFn: () => fetchHeader(activePath, selectedHdu),
-    enabled: activePath !== "",
+    enabled: activePath !== "" && extensionsQuery.data != null,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
   });
@@ -398,7 +404,7 @@ export default function ImageAnalyzerView({
   const metadataQuery = useQuery({
     queryKey: ["metadata", activePath, selectedHdu],
     queryFn: () => fetchMetadata(activePath, selectedHdu),
-    enabled: activePath !== "",
+    enabled: activePath !== "" && extensionsQuery.data != null,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
   });
@@ -517,27 +523,10 @@ export default function ImageAnalyzerView({
     if (appliedDefaultsFor === key) return;
     setAppliedDefaultsFor(key);
 
-    const exts = extensionsQuery.data ?? [];
-    const ext = exts.find((h) => h.index === selectedHdu);
-
-    // Check explicit linear flag from pxiproject extensions
-    if (ext?.linear === false) {
-      // Non-linear — backend already rendered correctly via stretch=auto.
-      // Keep stretch="auto" so the image URL doesn't change.
-      return;
-    }
-
-    // For all files: check auto-stretch midtone to detect non-linear images
     const stats = statsQuery.data;
-    const stf = stats.linked_stf ?? stats.channels[0]?.stf;
-    if (stf && stf.midtone >= 0.1) {
-      // Non-linear — backend already rendered correctly via stretch=auto.
-      return;
-    }
-
-    // Linear image — populate slider values from computed STF (keeping stretch="auto"
-    // so the image URL doesn't change — backend already applied these params).
-    applyAutoStf(stats, setLinked, setPerChannel);
+    applyAutoStf(stats, (p) => { setLinked(p); setAppliedLinked(p); },
+      (ch) => { setPerChannel(ch); setAppliedPerChannel(ch); });
+    setIsLinked(autoStretchMode(stats) !== "unlinked");
   }, [statsQuery.data, statsQuery.isFetching, extensionsQuery.data, selectedHdu, activePath, activePattern, appliedDefaultsFor]);
 
   // Show error snackbar on query failures
@@ -566,7 +555,6 @@ export default function ImageAnalyzerView({
     const shortName = displayName || path.split("/").pop() || path;
     setActivity(`Open ${shortName}`);
     setImageActivity(`Open ${shortName}`);
-    setSelectedHdu(0);
     setTab(0);
     setLinked({ ...DEFAULT_STRETCH });
     setPerChannel(DEFAULT_PER_CHANNEL);
@@ -590,23 +578,15 @@ export default function ImageAnalyzerView({
       setActivity("Reset auto stretch");
       // Update both local and applied — Reset applies immediately
       applyAutoStf(statsQuery.data, (p) => { setLinked(p); setAppliedLinked(p); }, (ch) => { setPerChannel(ch); setAppliedPerChannel(ch); });
-      setIsLinked(true);
+      setIsLinked(autoStretchMode(statsQuery.data) !== "unlinked");
     }
   }
 
   const handleLinkedToggle = useCallback((val: boolean) => {
     setIsLinked(val);
-    if (!val && statsQuery.data?.color && statsQuery.data.channels.length === 3) {
-      // Use per-channel auto-stretch params from stats — applies immediately
-      const ch: [StretchParams, StretchParams, StretchParams] = [
-        stfToStretch(statsQuery.data.channels[0].stf),
-        stfToStretch(statsQuery.data.channels[1].stf),
-        stfToStretch(statsQuery.data.channels[2].stf),
-      ];
-      setPerChannel(ch);
-      setAppliedPerChannel(ch);
-    }
-  }, [statsQuery.data]);
+    setAppliedLinked({ ...linked, stretch: "stf" });
+    setAppliedPerChannel(perChannel);
+  }, [linked, perChannel]);
 
   function handleApplyStretch() {
     setActivity("Apply stretch");
@@ -616,7 +596,12 @@ export default function ImageAnalyzerView({
 
   function handleStretchTypeChange(type: "stf" | "linear") {
     if (type === "stf") {
-      handleReset();
+      if (statsQuery.data && autoStretchMode(statsQuery.data) === "linear") {
+        setAppliedLinked({ ...linked, stretch: "stf" });
+        setLinked({ ...linked, stretch: "stf" });
+      } else {
+        handleReset();
+      }
     } else {
       // Switch to linear — applies immediately
       const p = { ...linked, stretch: type as StretchParams["stretch"] };
@@ -625,8 +610,6 @@ export default function ImageAnalyzerView({
     }
   }
 
-  const extensions = extensionsQuery.data ?? [];
-  const selectedExtInfo = extensions.find((h) => h.index === selectedHdu);
   const hasFile = activePath !== "";
   const isColor = statsQuery.data?.color ?? false;
   const isRaw = selectedExtInfo?.type.startsWith("Camera raw") === true;
@@ -723,7 +706,10 @@ export default function ImageAnalyzerView({
   const dateObs = formatDateObs(headerVal("DATE-OBS"));
   const exposure = headerVal("EXPTIME");
   const filter = headerVal("FILTER");
-  const activePerChannel = (isColor && !isLinked) ? appliedPerChannel : undefined;
+  const activePerChannel = isColor && !isLinked && appliedLinked.stretch === "stf"
+    ? appliedPerChannel : undefined;
+  const autoLinear = appliedLinked.stretch === "auto" && statsQuery.data &&
+    autoStretchMode(statsQuery.data) === "linear";
 
   const openPlateSolve = () => {
     setActivity("Plate solve");
@@ -771,7 +757,7 @@ export default function ImageAnalyzerView({
                 selected={selectedHdu}
                 onChange={(i) => {
                   setActivity(`Switch HDU ${i}`);
-                  setSelectedHdu(i);
+                  setChoice({ path: activePath, hdu: i });
                   setSolvedWcs(null);
                   setSolvedResult(null);
                   setTab(0);
@@ -805,7 +791,7 @@ export default function ImageAnalyzerView({
               {showPatternChoicePill(patternChoice) && (
                 <InferredPill
                   label="your choice"
-                  title="Shown with the colour pattern you chose. It isn't saved and doesn't affect measurements."
+                  title="Shown with the colour pattern you chose. It isn't saved. The channel statistics follow it; star measurements don't."
                 />
               )}
             </>
@@ -870,6 +856,7 @@ export default function ImageAnalyzerView({
                             const stf = statsQuery.data.linked_stf ?? statsQuery.data.channels[0]?.stf;
                             if (stf) {
                               const p: StretchParams = { stretch: "stf", shadow: stf.shadow, midtone: stf.midtone, highlight: stf.highlight };
+                              setIsLinked(true);
                               setLinked(p);
                               setAppliedLinked(p);
                             }
@@ -1005,8 +992,9 @@ export default function ImageAnalyzerView({
                       path={activePath}
                       hdu={selectedHdu}
                       onSaved={() => {
-                        queryClient.invalidateQueries({ queryKey: ["header", activePath, selectedHdu] });
-                        queryClient.invalidateQueries({ queryKey: ["metadata", activePath, selectedHdu] });
+                        invalidateEditedHeader(queryClient, activePath, selectedHdu);
+                        setImageActivity(`Refresh image after header edit ${Date.now()}`);
+                        setPixelData(null);
                       }}
                     />
                   </Box>
@@ -1301,7 +1289,7 @@ export default function ImageAnalyzerView({
             <SidebarSection label="Stretch" defaultOpen={false}>
               <StretchControls
                 isColor={isColor}
-                linked={linked}
+                linked={autoLinear ? { ...linked, stretch: "linear" } : linked}
                 appliedLinked={appliedLinked}
                 perChannel={perChannel}
                 appliedPerChannel={appliedPerChannel}
@@ -1397,7 +1385,7 @@ export default function ImageAnalyzerView({
                 {pixelData === null
                   ? inspectorLabel(null)
                   : recordedPixelQuery.data
-                    ? inspectorLabel(recordedPixelQuery.data)
+                    ? inspectorLabel(recordedPixelQuery.data, pixelData)
                     : "\u00a0"}
               </Typography>
               <Typography sx={{ fontSize: "0.65rem", fontFamily: monoFontFamily, color: "text.secondary" }}>
@@ -1639,7 +1627,7 @@ export default function ImageAnalyzerView({
                 scope={{ surface: "analyzer" }}
                 solve={solveAdapter}
                 primaryLabel="Solve"
-                active={location.pathname === "/image-analyzer" && tab === 2}
+                active={active && tab === 2}
                 onSolved={(res) => {
                   setSolvedResult(res);
                   if (

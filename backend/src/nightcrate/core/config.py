@@ -61,7 +61,7 @@ class Settings(BaseModel):
     )
     messier_rig_id: int | None = None
     gpu_acceleration: bool = True
-    max_worker_cores: int | None = None  # None → cpu_count - 1
+    max_worker_cores: int | None = Field(default=None, gt=0)  # None → cpu_count - 1
     last_browse_path: str | None = None
     browser_favorites: list[BrowserFavorite] = []
     aberration_cache_ttl_days: int = 30

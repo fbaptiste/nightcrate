@@ -203,7 +203,7 @@ async def assign_rigs_and_sessions(
 
 
 async def sweep_empty_sessions(conn: aiosqlite.Connection, project_id: int) -> None:
-    """Delete sessions left with no sub frames.
+    """Delete empty grouping rows, preserving notes and attached observations.
 
     Called after anything that removes frames (re-scan, folder removal). This is
     the internal (project, night) grouping that ``sub_frame.session_id`` points
@@ -211,8 +211,12 @@ async def sweep_empty_sessions(conn: aiosqlite.Connection, project_id: int) -> N
     never touched here. Caller owns the transaction.
     """
     await conn.execute(
-        "DELETE FROM session WHERE project_id = ? AND NOT EXISTS "
-        "(SELECT 1 FROM sub_frame sf WHERE sf.session_id = session.id)",
+        "DELETE FROM session WHERE project_id = ? AND conditions_notes IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM sub_frame sf WHERE sf.session_id = session.id) "
+        "AND NOT EXISTS (SELECT 1 FROM session_event WHERE session_id = session.id) "
+        "AND NOT EXISTS (SELECT 1 FROM session_log_file WHERE session_id = session.id) "
+        "AND NOT EXISTS (SELECT 1 FROM autofocus_run WHERE session_id = session.id) "
+        "AND NOT EXISTS (SELECT 1 FROM guiding_log_file WHERE session_id = session.id)",
         (project_id,),
     )
 

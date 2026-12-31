@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Slider from "@mui/material/Slider";
@@ -6,6 +6,7 @@ import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
 import type { StretchParams } from "@/api/images";
+import { changeStretch } from "@/lib/stretch";
 import { CHANNEL_COLOR_ARRAY } from "@/lib/channelColors";
 import { monoFontFamily } from "@/theme/theme";
 
@@ -152,10 +153,6 @@ interface ChannelControlsProps {
 }
 
 function ChannelControls({ label, color, params, onChange }: ChannelControlsProps) {
-  const set = useCallback(
-    (patch: Partial<StretchParams>) => onChange({ ...params, ...patch }),
-    [params, onChange],
-  );
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5, minWidth: 0 }}>
@@ -166,21 +163,11 @@ function ChannelControls({ label, color, params, onChange }: ChannelControlsProp
       )}
 
       <StretchSlider label="Shadow" value={params.shadow} min={0} max={1}
-        onChange={(v) => {
-          const s = Math.min(v, params.highlight - 0.000001);
-          const m = params.midtone <= s ? s + 0.000001 : params.midtone;
-          set({ shadow: s, midtone: Math.min(m, params.highlight - 0.000001) });
-        }} />
+        onChange={(v) => onChange(changeStretch(params, "shadow", v))} />
       <StretchSlider label="Midtone" value={params.midtone} min={0} max={1}
-        onChange={(v) => {
-          set({ midtone: Math.max(params.shadow + 0.000001, Math.min(v, params.highlight - 0.000001)) });
-        }} />
+        onChange={(v) => onChange(changeStretch(params, "midtone", v))} />
       <StretchSlider label="Highlight" value={params.highlight} min={0} max={1}
-        onChange={(v) => {
-          const h = Math.max(v, params.shadow + 0.000001);
-          const m = params.midtone >= h ? h - 0.000001 : params.midtone;
-          set({ highlight: h, midtone: Math.max(m, params.shadow + 0.000001) });
-        }} />
+        onChange={(v) => onChange(changeStretch(params, "highlight", v))} />
     </Box>
   );
 }
@@ -229,7 +216,7 @@ export function StretchControls({
   }
 
   // Detect whether slider values differ from what's currently rendered
-  const hasPendingLinked = isStf && (
+  const hasPendingLinked = isStf && (!isColor || isLinked) && (
     linked.shadow !== appliedLinked.shadow ||
     linked.midtone !== appliedLinked.midtone ||
     linked.highlight !== appliedLinked.highlight

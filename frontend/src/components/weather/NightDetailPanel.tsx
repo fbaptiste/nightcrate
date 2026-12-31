@@ -29,6 +29,7 @@ import {
   formatTotal,
   formatWind,
   modelDescription,
+  cloudAgreementText,
   modelName,
   reasonText,
   WEATHER_DETAIL_LABEL_WIDTH,
@@ -497,7 +498,7 @@ export default function NightDetailPanel({
           : modelRequirement === "unknown"
             ? "Cloud forecast data is incomplete"
             : modelRequirement === "pass"
-              ? "Cloud forecasts agree hour by hour"
+              ? cloudAgreementText(night.cloud_combination)
               : usedCloudModels.length > 0
                 ? `Using ${singleModel} cloud`
                 : night.default_cloud_used

@@ -14,6 +14,7 @@ import CalculatorAboutSection from "@/components/rigs/CalculatorAboutSection";
 import { useCalculatorLocation } from "@/components/calculators/CalculatorLocationBar";
 import MoonPhaseIcon from "@/components/weather/MoonPhaseIcon";
 import NightCard from "@/components/weather/NightCard";
+import { moonEvents } from "@/lib/moonEvents";
 import { buildClock } from "@/lib/weatherVerdict";
 import { tonightDate } from "@/lib/timezoneDate";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -351,16 +352,22 @@ export default function TonightCalc() {
                 <Typography variant="caption" color="text.secondary">
                   Moonrise
                 </Typography>
-                <Typography variant="h6" sx={{ fontFamily: "monospace" }}>
-                  {data?.moonrise ?? DASH}
+                <Typography
+                  variant={data && !data.moonrise ? "body1" : "h6"}
+                  sx={{ fontFamily: data?.moonrise ? "monospace" : undefined }}
+                >
+                  {data ? moonEvents(data).rise : DASH}
                 </Typography>
               </Box>
               <Box>
                 <Typography variant="caption" color="text.secondary">
                   Moonset
                 </Typography>
-                <Typography variant="h6" sx={{ fontFamily: "monospace" }}>
-                  {data?.moonset ?? DASH}
+                <Typography
+                  variant={data && !data.moonset ? "body1" : "h6"}
+                  sx={{ fontFamily: data?.moonset ? "monospace" : undefined }}
+                >
+                  {data ? moonEvents(data).set : DASH}
                 </Typography>
               </Box>
             </Box>

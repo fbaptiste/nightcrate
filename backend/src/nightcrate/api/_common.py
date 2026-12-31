@@ -1,6 +1,7 @@
 """Shared router helpers — row serialisation, boolean normalisation,
 seed-field stripping, and structured integrity-error handling."""
 
+import asyncio
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -167,3 +168,21 @@ def integrity_guard(
         if errname == "SQLITE_CONSTRAINT_CHECK" and check_detail is not None:
             raise HTTPException(status_code=422, detail=check_detail) from exc
         raise
+
+
+async def drain_on_cancel(task: asyncio.Task):
+    """Wait for a task to finish even when cancelled, then pass the cancellation on."""
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+        except BaseException:
+            if cancelled is None:
+                raise
+    if cancelled is not None:
+        if not task.cancelled():
+            task.exception()
+        raise cancelled
+    return task.result()

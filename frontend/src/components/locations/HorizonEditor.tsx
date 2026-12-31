@@ -14,6 +14,7 @@ import Typography from "@mui/material/Typography";
 import CloseIcon from "@mui/icons-material/Close";
 
 import { RIG_ORANGE } from "@/lib/rigColors";
+import { movePoint } from "@/lib/horizonPoints";
 import { reduceHorizon } from "@/lib/horizonReduce";
 
 import HorizonChart, { type HorizonPoint, type AltitudeRange } from "./HorizonChart";
@@ -176,6 +177,7 @@ export default function HorizonEditor({
     return () => ro.disconnect();
   }, [reduceOpen]);
 
+  const draggedIndexRef = useRef<number | null>(null);
   const isDirty = !samePoints(points, savedPoints);
   const canUndo = historyIndex > 0;
   const canRedo = historyIndex < history.length - 1;
@@ -217,6 +219,7 @@ export default function HorizonEditor({
 
   // Drag in progress — update state but don't push to history per spec.
   const handlePointDrag = (index: number, az: number, alt: number) => {
+    draggedIndexRef.current = index;
     setPoints((prev) => {
       const next = [...prev];
       next[index] = { azimuth_deg: az, altitude_deg: alt };
@@ -226,7 +229,13 @@ export default function HorizonEditor({
 
   // Drag ended — commit the final position to history.
   const handlePointDragEnd = () => {
-    commit(sortPoints(points));
+    const index = draggedIndexRef.current;
+    draggedIndexRef.current = null;
+    const moved = index === null ? undefined : points[index];
+    if (index === null || !moved) return;
+    // History still holds the point where the drag began.
+    const from = history[historyIndex]?.points[index] ?? moved;
+    commit(movePoint(points, index, moved.azimuth_deg, moved.altitude_deg, from.azimuth_deg));
   };
 
   const handlePointDelete = (index: number) => {
@@ -243,9 +252,7 @@ export default function HorizonEditor({
   };
 
   const handlePointEditCommit = (index: number, az: number, alt: number) => {
-    const next = [...points];
-    next[index] = { azimuth_deg: az, altitude_deg: alt };
-    commit(sortPoints(next));
+    commit(movePoint(points, index, az, alt, points[index]!.azimuth_deg));
   };
 
   const restoreFromHistory = (entry: HistoryEntry) => {
@@ -378,13 +385,14 @@ export default function HorizonEditor({
       if (!mod) return;
       if (e.key === "z" || e.key === "Z") {
         e.preventDefault();
+        if (smoothed) return;
         if (e.shiftKey) handleRedo();
         else handleUndo();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, handleUndo, handleRedo]);
+  }, [open, smoothed, handleUndo, handleRedo]);
 
   return (
     <>
@@ -449,7 +457,7 @@ export default function HorizonEditor({
             </Box>
             {smoothed ? (
               <Typography variant="caption" color="text.secondary">
-                Smooth preview — editing disabled. Turn Smooth off to continue editing.
+                Points are hidden and editing is locked. Turn Hide points off to continue editing.
               </Typography>
             ) : (
               <Stack spacing={0.4} sx={{ color: "text.secondary" }}>
@@ -475,8 +483,8 @@ export default function HorizonEditor({
                   have moved from the starting shape.
                 </Typography>
                 <Typography variant="caption">
-                  <strong>Smooth</strong> &mdash; shows a spline-smoothed preview of your
-                  horizon. Editing is disabled while on. Does not change the saved data.
+                  <strong>Hide points</strong> &mdash; shows only the line, so you can judge
+                  its shape. Editing is locked while on. Does not change the saved data.
                 </Typography>
                 <Typography variant="caption">
                   A horizon needs at least 2 points to save.

@@ -5,13 +5,13 @@ All functions accept normalized [0, 1] float64 arrays — no knowledge of FITS, 
 
 import io
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import bottleneck as bn
 import numpy as np
 from PIL import Image
 
-from nightcrate.core.compute import get_array_module
+from nightcrate.core.compute import GPU_LOCK, get_array_module, native_array
 
 if TYPE_CHECKING:
     from nightcrate.services.pixel_loader import LoadedImage
@@ -158,17 +158,18 @@ def _channel_stats(plane: np.ndarray, normalised: np.ndarray | None = None) -> C
     xp = get_array_module()
     if xp is not np:
         # GPU path: convert to GPU arrays, compute stats, extract scalars.
-        gpu = xp.array(plane)
-        med = float(xp.median(gpu).item())
-        deviations = xp.abs(gpu - med)
-        mad = float(xp.median(deviations).item())
-        avg_dev = float(xp.mean(deviations).item())
-        mean = float(xp.mean(gpu).item())
-        vmin = float(xp.min(gpu).item())
-        vmax = float(xp.max(gpu).item())
-        normal_gpu = xp.array(normalised)
-        normal_med = float(xp.median(normal_gpu).item())
-        normal_avg_dev = float(xp.mean(xp.abs(normal_gpu - normal_med)).item())
+        with GPU_LOCK:
+            gpu = xp.array(native_array(plane))
+            med = float(xp.median(gpu).item())
+            deviations = xp.abs(gpu - med)
+            mad = float(xp.median(deviations).item())
+            avg_dev = float(xp.mean(deviations).item())
+            mean = float(xp.mean(gpu).item())
+            vmin = float(xp.min(gpu).item())
+            vmax = float(xp.max(gpu).item())
+            normal_gpu = xp.array(native_array(normalised))
+            normal_med = float(xp.median(normal_gpu).item())
+            normal_avg_dev = float(xp.mean(xp.abs(normal_gpu - normal_med)).item())
     else:
         # CPU path: bottleneck for fast median
         flat = plane.ravel()
@@ -364,15 +365,21 @@ def stretch_plane(plane: np.ndarray, p: StretchParams) -> np.ndarray:
     Uses GPU (mlx/cupy) when available for the heavy element-wise operations.
     """
     xp = get_array_module()
+    if xp is np:
+        return _stretch(plane, p, np)
+    with GPU_LOCK:
+        return _stretch(xp.array(native_array(plane)), p, xp)
+
+
+def _stretch(src: Any, p: StretchParams, xp: Any) -> np.ndarray:
     use_gpu = xp is not np
 
     if p.stretch == "stf":
         c = p.shadow
         h = p.highlight
         if h <= c:
-            return np.full(plane.shape, 128, dtype=np.uint8)
+            return np.full(src.shape, 128, dtype=np.uint8)
 
-        src = xp.array(plane) if use_gpu else plane
         clipped = xp.clip(src, c, h)
         rescaled = (clipped - c) / (h - c)
         stretched = _mtf(rescaled, p.midtone)
@@ -382,11 +389,10 @@ def stretch_plane(plane: np.ndarray, p: StretchParams) -> np.ndarray:
         return result.astype(np.uint8)
 
     # Linear: simple min/max scaling
-    src = xp.array(plane) if use_gpu else plane
     dmin = float(xp.min(src))
     dmax = float(xp.max(src))
     if dmax == dmin:
-        return np.full(plane.shape, 128, dtype=np.uint8)
+        return np.full(src.shape, 128, dtype=np.uint8)
     normalized = (src - dmin) / (dmax - dmin)
     result = normalized * 255
     if use_gpu:

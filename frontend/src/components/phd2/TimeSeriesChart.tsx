@@ -1,3 +1,4 @@
+import { guideValue, zoomDomain } from "@/lib/guidingDisplay";
 /**
  * PHD2 time-series chart.
  *
@@ -642,7 +643,7 @@ function TimeSeriesChartInner(
       })
       .on("zoom", (e) => {
         const rescaled = e.transform.rescaleX(base);
-        setZoomX(rescaled.domain() as [number, number]);
+        setZoomX(zoomDomain(e.transform, rescaled.domain() as [number, number]));
       });
     d3.select(svg).call(zoom);
     zoomBehaviorRef.current = zoom;
@@ -854,9 +855,9 @@ function TimeSeriesChartInner(
    *  one decimal. */
   const formatGuidePx = (px: number): string => {
     if (effectiveGuideUnit === "arcsec" && canUseArcsec) {
-      return (px * (arcsecScale as number)).toFixed(2);
+      return guideValue(px * (arcsecScale as number), 2);
     }
-    return px.toFixed(1);
+    return guideValue(px, 1);
   };
 
   // d3's ``ticks(5)`` emits "nice" values that typically stop short of

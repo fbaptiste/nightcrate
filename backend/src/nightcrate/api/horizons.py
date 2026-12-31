@@ -55,7 +55,7 @@ async def _parse_upload_file(file: UploadFile) -> HorizonParseResult:
     finally:
         await file.close()
     try:
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise HTTPException(status_code=400, detail=f"File is not valid UTF-8 text: {exc}") from exc
     try:

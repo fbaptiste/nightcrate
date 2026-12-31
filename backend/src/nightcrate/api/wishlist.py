@@ -112,7 +112,7 @@ async def _load_date_ranges(conn, plan_ids: list[int]) -> dict[int, list[DateRan
 
 async def _load_sections(conn) -> list[SectionResponse]:
     cursor = await conn.execute(
-        "SELECT id, name, sort_order FROM wishlist_section ORDER BY sort_order"
+        "SELECT id, name, sort_order FROM wishlist_section ORDER BY sort_order, id"
     )
     return [
         SectionResponse(id=int(r["id"]), name=r["name"], sort_order=int(r["sort_order"]))
@@ -147,13 +147,20 @@ async def reorder_sections(
     body: ReorderSectionsRequest,
 ) -> list[SectionResponse]:
     async with get_db() as conn:
-        for idx, sid in enumerate(body.section_ids):
-            await conn.execute(
-                "UPDATE wishlist_section SET sort_order = ? WHERE id = ?",
-                (idx, sid),
-            )
+        await conn.execute("BEGIN IMMEDIATE")
+        sections = await _load_sections(conn)
+        existing = {section.id for section in sections}
+        # Calendar only sends visible sections. Replace their places in the
+        # full order, then renumber even if older positions were tied.
+        visible = dict.fromkeys(sid for sid in body.section_ids if sid in existing)
+        reordered = iter(visible)
+        order = [next(reordered) if s.id in visible else s.id for s in sections]
+        await conn.executemany(
+            "UPDATE wishlist_section SET sort_order = ? WHERE id = ?", enumerate(order)
+        )
+        result = await _load_sections(conn)
         await conn.commit()
-        return await _load_sections(conn)
+        return result
 
 
 @router.put("/sections/{section_id}")
@@ -331,8 +338,15 @@ async def add_favorite(body: AddFavoriteRequest) -> FavoriteIdsResponse:
 
 
 @router.delete("/favorites/{dso_id}", status_code=204)
-async def remove_favorite(dso_id: int) -> None:
+async def remove_favorite(dso_id: int, expected_plan_count: int | None = Query(None, ge=0)) -> None:
     async with get_db() as conn:
+        if expected_plan_count is not None:
+            await conn.execute("BEGIN IMMEDIATE")
+            cursor = await conn.execute(
+                "SELECT COUNT(*) FROM target_plan WHERE dso_id = ?", (dso_id,)
+            )
+            if (await cursor.fetchone())[0] != expected_plan_count:
+                raise HTTPException(status_code=409, detail="Assignments changed.")
         await conn.execute("DELETE FROM favorite_target WHERE dso_id = ?", (dso_id,))
         await conn.commit()
 
@@ -748,7 +762,7 @@ async def get_calendar_data(
             JOIN favorite_target ft ON ft.dso_id = tp.dso_id
             LEFT JOIN wishlist_section ws ON ws.id = ft.section_id
             WHERE tp.location_id = ? AND tp.horizon_id = ? AND tp.rig_id = ?
-            ORDER BY section_sort, ft.sort_order
+            ORDER BY section_sort, ws.id, ft.sort_order
             """,
             (location_id, horizon_id, rig_id),
         )

@@ -70,9 +70,12 @@ export default function TemperatureCalc() {
         if (edited !== "K") setKelvin(formatTemp(res.kelvin));
         setError(null);
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
-        setError("Conversion failed, check input");
+        if (edited !== "C") setCelsius("");
+        if (edited !== "F") setFahrenheit("");
+        if (edited !== "K") setKelvin("");
+        setError(err instanceof Error ? err.message : "Conversion failed, check input");
       });
 
     return () => {

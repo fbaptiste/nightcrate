@@ -24,6 +24,7 @@ for (const name of ["projectStatus", "home"]) {
 }
 
 const home = await import(pathToFileURL(path.join(cache, "home.mjs")));
+assert.equal(home.formatDate("2025-12-16"), "16 December 2025");
 const projectStatus = await import(
   pathToFileURL(path.join(cache, "projectStatus.mjs"))
 );

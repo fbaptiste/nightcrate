@@ -289,3 +289,61 @@ class TestComputeInfoEndpoint:
         finally:
             compute_mod._mlx_available = saved_mlx
             set_gpu_enabled(original_gpu)
+
+
+@pytest.mark.parametrize("dtype", [">f4", ">i2", ">u2", ">i4", ">f8", "<i2", "<f4"])
+@pytest.mark.parametrize("gpu", [True, False])
+def test_every_fits_number_format_is_measured_and_drawn(dtype, gpu, monkeypatch):
+    from nightcrate.core import compute
+    from nightcrate.services import imaging
+
+    monkeypatch.setattr(compute, "_gpu_enabled", gpu)
+    plane = np.arange(400, 700, dtype=np.int32).reshape(15, 20).astype(dtype)
+    stats = imaging._channel_stats(plane, (plane / 65535).astype(dtype.replace("i2", "f4")))
+    assert (stats.min, stats.max) == (400, 699)
+    assert stats.mean == pytest.approx(549.5)
+    drawn = imaging.stretch_plane(plane, imaging.StretchParams(stretch="linear"))
+    assert drawn.dtype == np.uint8
+    assert (drawn.min(), drawn.max()) == (0, 255)
+
+
+def test_only_one_thread_uses_the_gpu_at_a_time(monkeypatch):
+    """mlx crashes the process when two threads use it together."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from nightcrate.services import imaging
+
+    inside, most = 0, 0
+    guard = threading.Lock()
+
+    class SlowModule:
+        """numpy standing in for a GPU module, noting how many threads are in it."""
+
+        def __getattr__(self, name):
+            return getattr(np, name)
+
+        def array(self, value):
+            nonlocal inside, most
+            with guard:
+                inside += 1
+                most = max(most, inside)
+            time.sleep(0.01)
+            with guard:
+                inside -= 1
+            return np.array(value)
+
+    monkeypatch.setattr(imaging, "get_array_module", lambda: fake)
+    fake = SlowModule()
+    plane = np.linspace(0, 1, 300, dtype=np.float32).reshape(15, 20)
+
+    def work(index):
+        if index % 2:
+            return imaging._channel_stats(plane).mean
+        return imaging.stretch_plane(plane, imaging.StretchParams(stretch="linear")).max()
+
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(work, range(12)))
+    assert most == 1
+    assert results[1] == pytest.approx(0.5)

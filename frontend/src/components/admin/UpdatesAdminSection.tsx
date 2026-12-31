@@ -24,7 +24,9 @@ export function UpdatesAdminSection() {
     ? "NightCrate hasn't checked yet."
     : status.last_error
       ? `Last check failed ${formatCheckTime(status.last_attempt_at)}: ${status.last_error}.`
-      : `Last checked ${formatCheckTime(status.last_attempt_at)}. ${status.notices.some((item) => item.id === "app") ? `NightCrate ${status.notices.find((item) => item.id === "app")?.version} is available.` : "You have the latest version."}`;
+      : `Last checked ${formatCheckTime(status.last_attempt_at)}. ${status.available_app_version
+        ? `NightCrate ${status.available_app_version} is available.`
+        : "You have the latest version."}`;
   return <>
     <Typography variant="h6" sx={{ mb: 1 }}>Updates</Typography>
     <Paper sx={{ mb: 3 }}>

@@ -1,3 +1,4 @@
+import { duplicateKeyword, toggleHeaderDeletion, type PendingChange } from "@/lib/headerSave";
 import { Fragment, useCallback, useMemo, useState } from "react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -39,12 +40,6 @@ function isStructural(key: string): boolean {
   return STRUCTURAL_KEYWORDS.has(upper) || upper.startsWith("NAXIS");
 }
 
-interface PendingChange {
-  type: "update" | "delete";
-  originalKey: string;
-  value?: string;
-  comment?: string;
-}
 
 interface PendingAdd {
   key: string;
@@ -130,29 +125,19 @@ export function FitsHeaderTable({ cards, editable = false, path, hdu = 0, onSave
   );
 
   const handleDelete = useCallback((key: string) => {
-    setChanges((prev) => {
-      const next = new Map(prev);
-      next.set(key, { type: "delete", originalKey: key });
-      return next;
-    });
+    setChanges((prev) => toggleHeaderDeletion(prev, key));
   }, []);
 
-  const handleUndoDelete = useCallback((key: string) => {
-    setChanges((prev) => {
-      const next = new Map(prev);
-      next.delete(key);
-      return next;
-    });
-  }, []);
+  const handleUndoDelete = handleDelete;
 
   const handleAddRow = useCallback(() => {
     const trimmedKey = newKey.trim().toUpperCase();
     if (!trimmedKey) return;
     if (isStructural(trimmedKey)) return;
-    // Check for duplicates against existing keys and pending additions
-    const existingKeys = new Set(cards.map((c) => c.key.toUpperCase()));
-    const addedKeys = new Set(additions.map((a) => a.key.toUpperCase()));
-    if (existingKeys.has(trimmedKey) || addedKeys.has(trimmedKey)) return;
+    if (duplicateKeyword(trimmedKey, cards, additions)) {
+      setSnackbar({ message: `${trimmedKey} already exists.`, severity: "error" });
+      return;
+    }
 
     const newIndex = additions.length;
     setAdditions((prev) => [...prev, { key: trimmedKey, value: newValue, comment: newComment }]);
@@ -192,8 +177,10 @@ export function FitsHeaderTable({ cards, editable = false, path, hdu = 0, onSave
         const op: HeaderOperation = {
           op: "update",
           key: change.originalKey,
-          value: change.value ?? "",
         };
+        if (change.value !== undefined && change.value !== card?.value) {
+          op.value = change.value;
+        }
         // Only send comment if it actually changed
         const originalComment = card?.comment || card?.description || "";
         if (change.comment !== undefined && change.comment !== originalComment) {

@@ -34,6 +34,7 @@ export default function ManufacturerList() {
       title="Manufacturers"
       queryKey="manufacturers"
       tableName="manufacturer"
+      hideMineColumn
       fetchFn={fetchManufacturers}
       deleteFn={deleteManufacturer}
       columns={columns}

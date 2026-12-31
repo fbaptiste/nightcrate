@@ -29,15 +29,11 @@ import EquipmentUsageNote from "@/components/equipment/shared/EquipmentUsageNote
 import {
   createTelescope,
   updateTelescope,
-  createTelescopeConfig,
-  updateTelescopeConfig,
-  deleteTelescopeConfig,
   fetchOpticalDesigns,
   fetchConnectorSizes,
   type Telescope,
   type TelescopeConfiguration,
   type TelescopeCreate,
-  type TelescopeConfigurationCreate,
   type ConnectorSize,
 } from "@/api/equipment";
 
@@ -46,6 +42,7 @@ interface TelescopeFormDialogProps {
   telescope: Telescope | null;
   onClose: () => void;
   onSaved: () => void;
+  defaultMine?: boolean;
 }
 
 // A config entry in the form — may be new (no id) or existing
@@ -190,6 +187,7 @@ export default function TelescopeFormDialog({
   telescope,
   onClose,
   onSaved,
+  defaultMine = false,
 }: TelescopeFormDialogProps) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -219,13 +217,13 @@ export default function TelescopeFormDialog({
         setExpandedIndex(0);
       } else {
         setForm(emptyForm());
-        setIsMine(false);
+        setIsMine(defaultMine);
         setConfigs([emptyConfig()]);
         setExpandedIndex(0);
       }
       setErrors({});
     }
-  }, [open, telescope]);
+  }, [open, telescope, defaultMine]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -294,8 +292,8 @@ export default function TelescopeFormDialog({
       }
     }
 
-    const hasNative = activeConfigs.some((c) => c.is_native);
-    if (!hasNative && activeConfigs.length > 0 && !newErrors.configs) {
+    const nativeCount = activeConfigs.filter((c) => c.is_native).length;
+    if (nativeCount !== 1 && activeConfigs.length > 0 && !newErrors.configs) {
       newErrors.native = "Exactly one configuration must be marked as native";
     }
 
@@ -319,46 +317,29 @@ export default function TelescopeFormDialog({
         obstruction_pct: parseOptionalFloat(form.obstruction_pct),
         notes: form.notes.trim() || null,
         connector_size_ids: form.connector_size_ids,
+        configurations: configs
+          .filter((config) => !config.deleted && (config.id == null || config.dirty))
+          .map((config) => ({
+            id: config.id ?? undefined,
+            config_name: config.config_name.trim(),
+            accessory_name: config.accessory_name.trim() || null,
+            reduction_factor: parseOptionalFloat(config.reduction_factor) ?? 1.0,
+            effective_focal_length_mm: parseFloat(config.effective_focal_length_mm),
+            effective_focal_ratio: parseFloat(config.effective_focal_ratio),
+            effective_image_circle_mm: parseOptionalFloat(config.effective_image_circle_mm),
+            effective_back_focus_mm: parseOptionalFloat(config.effective_back_focus_mm),
+            is_native: config.is_native,
+            notes: config.notes.trim() || null,
+          })),
       };
 
-      let telescopeId: number;
       if (telescope) {
+        payload.retire_configuration_ids = configs.flatMap((config) =>
+          config.deleted && config.id != null ? [config.id] : [],
+        );
         await updateTelescope(telescope.id, payload);
-        telescopeId = telescope.id;
       } else {
-        const created = await createTelescope(payload);
-        telescopeId = created.id;
-      }
-
-      // Process configurations
-      for (const config of configs) {
-        if (config.deleted) {
-          if (config.id != null) {
-            await deleteTelescopeConfig(telescopeId, config.id);
-          }
-          continue;
-        }
-
-        const configPayload: TelescopeConfigurationCreate = {
-          telescope_id: telescopeId,
-          config_name: config.config_name.trim(),
-          accessory_name: config.accessory_name.trim() || null,
-          reduction_factor: parseOptionalFloat(config.reduction_factor) ?? 1.0,
-          effective_focal_length_mm: parseFloat(config.effective_focal_length_mm),
-          effective_focal_ratio: parseFloat(config.effective_focal_ratio),
-          effective_image_circle_mm: parseOptionalFloat(config.effective_image_circle_mm),
-          effective_back_focus_mm: parseOptionalFloat(config.effective_back_focus_mm),
-          is_native: config.is_native,
-          notes: config.notes.trim() || null,
-        };
-
-        if (config.id == null) {
-          // New config
-          await createTelescopeConfig(telescopeId, configPayload);
-        } else if (config.dirty) {
-          // Modified existing config
-          await updateTelescopeConfig(telescopeId, config.id, configPayload);
-        }
+        await createTelescope(payload);
       }
 
       setSnackMessage(isEdit ? "OTA updated." : "OTA added.");

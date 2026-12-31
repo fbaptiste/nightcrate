@@ -4,6 +4,8 @@ import {
   noteIdentity,
 } from "@/lib/workspaceIdentity";
 
+import { detailText } from "@/lib/errorText";
+
 const BASE = "/api";
 
 // ---------------------------------------------------------------------------
@@ -101,7 +103,9 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
     ) {
       window.location.reload();
     }
-    throw new ApiError(text || `HTTP ${res.status}`, res.status, detail);
+    const fallback = `HTTP ${res.status}`;
+    const message = detailText(detail, fallback);
+    throw new ApiError(message, res.status, detail);
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;

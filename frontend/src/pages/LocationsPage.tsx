@@ -1,3 +1,4 @@
+import { sqmChange, sqmToBortle } from "@/lib/skyBrightness";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Autocomplete from "@mui/material/Autocomplete";
@@ -45,7 +46,7 @@ import {
 import { EasterEggWand } from "@/components/EasterEggWand";
 import HorizonChart from "@/components/locations/HorizonChart";
 import LocationHorizonsSection from "@/components/locations/LocationHorizonsSection";
-import { fetchHorizons, replaceLocationHorizons } from "@/api/horizons";
+import { fetchHorizons, replaceLocationHorizons, type Horizon } from "@/api/horizons";
 import {
   fromServerRow,
   hasDirtyHorizons,
@@ -259,20 +260,6 @@ function emptyForm(): FormState {
   };
 }
 
-/** Map an SQM (mag/arcsec²) reading to its Bortle class using the
- *  standard thresholds shared by the SQM input and Clear Outside lookup. */
-function sqmToBortle(sqm: number): number {
-  if (sqm >= 21.99) return 1;
-  if (sqm >= 21.69) return 2;
-  if (sqm >= 21.25) return 3;
-  if (sqm >= 20.49) return 4;
-  if (sqm >= 19.5) return 5;
-  if (sqm >= 18.94) return 6;
-  if (sqm >= 18.38) return 7;
-  if (sqm >= 17.8) return 8;
-  return 9;
-}
-
 function locationToForm(loc: Location, units: WeatherUnits): FormState {
   const elevDisplay =
     loc.elevation_m == null
@@ -334,6 +321,7 @@ export default function LocationsPage() {
   const [selectedLocationId, setSelectedLocationId] = useState<number | null>(null);
   // Snapshot of the form when the dialog opened, used for the Cancel
   // dirty check. Ref so it doesn't re-render.
+  const autoBortle = useRef(false);
   const originalFormRef = useRef<FormState>(emptyForm());
   const [confirmDiscardLocation, setConfirmDiscardLocation] = useState(false);
   // Staged horizons — the full desired horizon state the user sees in
@@ -341,6 +329,7 @@ export default function LocationsPage() {
   // to the server by ``handleSave``; discarded on Cancel. Restores the
   // v0.13.0 "outer Save owns everything" behaviour.
   const [stagedHorizons, setStagedHorizons] = useState<StagedHorizon[]>([]);
+  const openEditRequest = useRef(0);
   const selectedLocation = selectedLocationId != null
     ? locations.find((l) => l.id === selectedLocationId) ?? null
     : null;
@@ -369,7 +358,6 @@ export default function LocationsPage() {
       setSelectedLocationId(null);
     }
   }, [locations, selectedLocationId]);
-  const geoTzTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const { data: timezones = [] } = useQuery({
     queryKey: ["timezones"],
     queryFn: fetchTimezones,
@@ -386,11 +374,21 @@ export default function LocationsPage() {
       if (!geoTzEditable) setForm((prev) => ({ ...prev, geo_timezone: "" }));
       return;
     }
-    clearTimeout(geoTzTimerRef.current);
-    geoTzTimerRef.current = setTimeout(async () => {
+    let stale = false;
+    // The saved zone may be a correction, so look it up only if the site moves.
+    if (
+      editingLocation?.geo_timezone &&
+      lat === editingLocation.latitude &&
+      lon === editingLocation.longitude
+    ) {
+      const saved = editingLocation.geo_timezone;
+      if (!geoTzEditable) setForm((prev) => ({ ...prev, geo_timezone: saved }));
+      return;
+    }
+    const timer = setTimeout(async () => {
       try {
         const result = await fetchGeoTimezone(lat, lon);
-        if (geoTzEditable) return;
+        if (stale || geoTzEditable) return;
         setForm((prev) => ({
           ...prev,
           geo_timezone: result.geo_timezone ?? "",
@@ -403,11 +401,15 @@ export default function LocationsPage() {
               : prev.timezone,
         }));
       } catch {
-        if (!geoTzEditable) setForm((prev) => ({ ...prev, geo_timezone: "" }));
+        if (!stale && !geoTzEditable) setForm((prev) => ({ ...prev, geo_timezone: "" }));
       }
     }, 500);
-    return () => clearTimeout(geoTzTimerRef.current);
-  }, [form.latitude, form.longitude]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Also drops an answer still on its way when the site or field changes.
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [form.latitude, form.longitude, geoTzEditable, editingLocation]);
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["locations"] });
@@ -603,6 +605,7 @@ export default function LocationsPage() {
       } else {
         // Populate SQM and derive Bortle from it. Clear Outside's Bortle
         // value is intentionally ignored — keep a single source of truth.
+        autoBortle.current = false;
         const bortle = sqmToBortle(data.sqm);
         setForm((prev) => ({
           ...prev,
@@ -625,8 +628,10 @@ export default function LocationsPage() {
   };
 
   const openCreate = () => {
+    openEditRequest.current += 1;
     setEditingLocation(null);
     const fresh = emptyForm();
+    autoBortle.current = false;
     setForm(fresh);
     originalFormRef.current = fresh;
     setErrors({});
@@ -639,26 +644,32 @@ export default function LocationsPage() {
   };
 
   const openEdit = async (loc: Location) => {
+    // Load the horizons before opening. Saving replaces the site's whole
+    // horizon list, so editing from a list that failed to load would delete
+    // every horizon that isn't shown.
+    const request = ++openEditRequest.current;
+    let serverHorizons: Horizon[];
+    try {
+      serverHorizons = await fetchHorizons(loc.id);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "unknown error";
+      setSnack({
+        msg: `Couldn't open ${loc.name} for editing because its horizons didn't load (${reason}). Try again.`,
+        severity: "error",
+      });
+      return;
+    }
+    // Another site was opened while this one was loading.
+    if (request !== openEditRequest.current) return;
     setEditingLocation(loc);
     const snapshot = locationToForm(loc, units);
+    autoBortle.current = false;
     setForm(snapshot);
     originalFormRef.current = snapshot;
     setErrors({});
     setGeoTzEditable(false);
-    // Populate staged horizons from the server snapshot. Keep the
-    // dialog open even if the fetch fails — the horizons section shows
-    // an empty list and a fallback error is surfaced via snackbar.
-    setStagedHorizons([]);
+    setStagedHorizons(serverHorizons.map(fromServerRow));
     setDialogOpen(true);
-    try {
-      const serverHorizons = await fetchHorizons(loc.id);
-      setStagedHorizons(serverHorizons.map(fromServerRow));
-    } catch (err) {
-      setSnack({
-        msg: err instanceof Error ? err.message : "Failed to load horizons",
-        severity: "error",
-      });
-    }
   };
 
   const hasUnsavedChanges = (): boolean => {
@@ -1148,6 +1159,7 @@ export default function LocationsPage() {
                 value={form.bortle_class}
                 onChange={(e) => {
                   const val = e.target.value;
+                  autoBortle.current = false;
                   set("bortle_class", val);
                   // Auto-estimate SQM from Bortle if SQM is empty
                   if (val && !form.sqm_reading) {
@@ -1170,6 +1182,7 @@ export default function LocationsPage() {
                     size="small"
                     disabled={!form.sqm_reading.trim() || isNaN(parseFloat(form.sqm_reading))}
                     onClick={() => {
+                      autoBortle.current = false;
                       const s = parseFloat(form.sqm_reading);
                       if (!isNaN(s)) set("bortle_class", String(sqmToBortle(s)));
                     }}
@@ -1185,14 +1198,9 @@ export default function LocationsPage() {
                 value={form.sqm_reading}
                 onChange={(e) => {
                   const val = e.target.value;
-                  set("sqm_reading", val);
-                  // Auto-estimate Bortle from SQM if Bortle is empty
-                  if (val && !form.bortle_class) {
-                    const s = parseFloat(val);
-                    if (!isNaN(s)) {
-                      set("bortle_class", String(sqmToBortle(s)));
-                    }
-                  }
+                  const automatic = autoBortle.current || !form.bortle_class;
+                  autoBortle.current = automatic;
+                  setForm((prev) => sqmChange(prev, val, automatic));
                 }}
                 error={Boolean(errors.sqm_reading)}
                 helperText={errors.sqm_reading || "mag/arcsec²"}
@@ -1785,7 +1793,7 @@ function LocationHorizonReadonly({ location }: { location: Location }) {
             }
             label={
               <Typography variant="caption" color="text.secondary">
-                {showRaw ? "Raw" : "Smoothed"}
+                Show points
               </Typography>
             }
             sx={{ mr: 0 }}

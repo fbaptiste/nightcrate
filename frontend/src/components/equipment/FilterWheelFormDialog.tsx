@@ -29,6 +29,7 @@ interface FilterWheelFormDialogProps {
   item: FilterWheel | null;
   onClose: () => void;
   onSaved: () => void;
+  defaultMine?: boolean;
 }
 
 interface FormState {
@@ -77,6 +78,7 @@ export default function FilterWheelFormDialog({
   item,
   onClose,
   onSaved,
+  defaultMine = false,
 }: FilterWheelFormDialogProps) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -90,10 +92,10 @@ export default function FilterWheelFormDialog({
   useEffect(() => {
     if (open) {
       setForm(item ? filterWheelToForm(item) : emptyForm());
-      setIsMine(item?.is_mine ?? false);
+      setIsMine(item?.is_mine ?? defaultMine);
       setErrors({});
     }
-  }, [open, item]);
+  }, [open, item, defaultMine]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));

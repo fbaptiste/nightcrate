@@ -3,12 +3,10 @@ import Box from "@mui/material/Box";
 import { useTheme } from "@mui/material/styles";
 import * as d3 from "d3";
 
+import { chartBearing, buildDisplayPolyline, type HorizonPoint } from "@/lib/horizonPolyline";
 import { RIG_BLUE, RIG_ORANGE, RIG_TEAL } from "@/lib/rigColors";
 
-export interface HorizonPoint {
-  azimuth_deg: number; // storage coords, [0, 360)
-  altitude_deg: number;
-}
+export type { HorizonPoint } from "@/lib/horizonPolyline";
 
 export type AltitudeRange = "fit" | "0-90";
 export type HorizonChartMode = "readonly" | "editable";
@@ -33,47 +31,6 @@ const MARGIN = { top: 16, right: 16, bottom: 32, left: 40 } as const;
 /** Storage azimuth [0,360) → display x [-180,+180]. N-centered. */
 function toDisplayX(azimuthDeg: number): number {
   return azimuthDeg <= 180 ? azimuthDeg : azimuthDeg - 360;
-}
-
-/** Linearly interpolate altitude at `targetAz` from a storage-sorted list. */
-function interpolateAltAt(sorted: HorizonPoint[], targetAz: number): number {
-  const exact = sorted.find((p) => p.azimuth_deg === targetAz);
-  if (exact) return exact.altitude_deg;
-  let before: HorizonPoint | undefined;
-  let after: HorizonPoint | undefined;
-  for (const p of sorted) {
-    if (p.azimuth_deg < targetAz) before = p;
-    else if (p.azimuth_deg > targetAz && after === undefined) after = p;
-  }
-  if (before && after) {
-    const span = after.azimuth_deg - before.azimuth_deg;
-    const t = (targetAz - before.azimuth_deg) / span;
-    return before.altitude_deg + t * (after.altitude_deg - before.altitude_deg);
-  }
-  if (before) return before.altitude_deg;
-  if (after) return after.altitude_deg;
-  return 0;
-}
-
-/** Build the display-ordered polyline with virtual edge points at ±180 (S seam).
- *  When fewer than 2 points exist, returns the implicit flat baseline at
- *  alt=0° so the chart always shows a horizon reference. */
-function buildDisplayPolyline(points: HorizonPoint[]): Array<[number, number]> {
-  if (points.length < 2) {
-    return [
-      [-180, 0],
-      [180, 0],
-    ];
-  }
-  const sorted = [...points].sort((a, b) => a.azimuth_deg - b.azimuth_deg);
-  const seamAlt = interpolateAltAt(sorted, 180);
-  const leftHalf = sorted
-    .filter((p) => p.azimuth_deg > 180)
-    .map((p) => [p.azimuth_deg - 360, p.altitude_deg] as [number, number]);
-  const rightHalf = sorted
-    .filter((p) => p.azimuth_deg <= 180)
-    .map((p) => [p.azimuth_deg, p.altitude_deg] as [number, number]);
-  return [[-180, seamAlt], ...leftHalf, ...rightHalf, [180, seamAlt]];
 }
 
 const CARDINAL_TICKS: Array<{ x: number; label: string }> = [
@@ -237,10 +194,10 @@ export default function HorizonChart({
     if (mode !== "editable" || !onPointAdd) return;
     const pos = localFromEvent(e.clientX, e.clientY);
     if (!pos) return;
-    const az = Math.round(pos.az * 10) / 10;
+    const az = chartBearing(pos.az);
     const clampedAlt = Math.max(minAlt, Math.min(maxAlt, pos.alt));
     const alt = Math.round(clampedAlt * 10) / 10;
-    onPointAdd(((az % 360) + 360) % 360, Math.max(-5, Math.min(90, alt)));
+    onPointAdd(az, Math.max(-5, Math.min(90, alt)));
   };
 
   const onPointMouseDown = (index: number) => (e: React.MouseEvent<SVGCircleElement>) => {
@@ -269,9 +226,9 @@ export default function HorizonChart({
       const pos = localFromEvent(e.clientX, e.clientY);
       if (!pos) return;
       dragMovedRef.current = true;
-      const az = Math.round(pos.az * 10) / 10;
+      const az = chartBearing(pos.az);
       const alt = Math.round(pos.alt * 10) / 10;
-      onPointDrag(idx, ((az % 360) + 360) % 360, Math.max(-5, Math.min(90, alt)));
+      onPointDrag(idx, az, Math.max(-5, Math.min(90, alt)));
     };
     const handleUp = () => {
       if (dragIndexRef.current !== null && dragMovedRef.current && onPointDragEnd) {
@@ -287,9 +244,9 @@ export default function HorizonChart({
       const pos = localFromEvent(e.touches[0].clientX, e.touches[0].clientY);
       if (!pos) return;
       dragMovedRef.current = true;
-      const az = Math.round(pos.az * 10) / 10;
+      const az = chartBearing(pos.az);
       const alt = Math.round(pos.alt * 10) / 10;
-      onPointDrag(idx, ((az % 360) + 360) % 360, Math.max(-5, Math.min(90, alt)));
+      onPointDrag(idx, az, Math.max(-5, Math.min(90, alt)));
     };
     const handleTouchEnd = () => {
       if (dragIndexRef.current !== null && dragMovedRef.current && onPointDragEnd) {

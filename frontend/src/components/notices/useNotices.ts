@@ -11,13 +11,18 @@ import {
   type UpdateNotice,
 } from "@/api/updates";
 import { testAutoInstallEnabled } from "@/lib/desktopShell";
+import { updateStatusInterval } from "@/lib/updateStatus";
 
 export function useNotices(onAutoInstall?: (notice: UpdateNotice) => Promise<boolean>) {
   const queryClient = useQueryClient();
   const checking = useRef(false);
   const autoInstalling = useRef(false);
   const autoAttempts = useRef(0);
-  const query = useQuery({ queryKey: ["updates"], queryFn: fetchUpdates });
+  const query = useQuery({
+    queryKey: ["updates"],
+    queryFn: fetchUpdates,
+    refetchInterval: updateStatusInterval,
+  });
 
   const refresh = useCallback(async () => {
     if (checking.current) return;

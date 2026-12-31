@@ -1,11 +1,16 @@
 """Tests for the horizon text parser."""
 
+import io
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from nightcrate.services.horizon import (
     HorizonParseError,
+    export_csv,
+    export_nina_hrz,
+    export_stellarium_zip,
     parse_horizon_text,
 )
 
@@ -140,6 +145,34 @@ def test_parse_duplicate_does_not_collide_with_next_real_point() -> None:
     # The real 10.02 point must be present, with its original altitude.
     altitudes_at_1002 = [p[1] for p in result.points if abs(p[0] - 10.02) < 1e-6]
     assert altitudes_at_1002 == [9.0]
+
+
+@pytest.mark.parametrize(
+    ("az", "following"), [(10, 10.02), (10, 10.0005), (359.995, 0.005), (1e-7, 1)]
+)
+def test_duplicate_run_fits_before_next_bearing(az, following):
+    text = "".join(f"{az} {alt}\n" for alt in range(4)) + f"{following} 9\n"
+    points = parse_horizon_text(text).points
+    bearings = [point[0] for point in points]
+    assert len(set(bearings)) == 5
+    assert all(0 <= bearing < 360 for bearing in bearings)
+    assert (following, 9) in points
+    assert [alt for _, alt in points if alt != 9] == [0, 1, 2, 3]
+    assert all(
+        az <= bearing < (following if following > az else 360)
+        for bearing, alt in points
+        if alt != 9
+    )
+    nina = export_nina_hrz("Site", points)
+    csv_body = export_csv(points).split("\n", 1)[1]
+    bundle = export_stellarium_zip("Site", points, 0, 0, None)
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        stellarium = archive.read("horizon.txt").decode()
+    for exported in (nina, csv_body, stellarium):
+        assert parse_horizon_text(exported).points == points
+        for line in exported.splitlines():
+            if line and not line.startswith("#"):
+                assert "e" not in line.lower()
 
 
 def test_parse_fewer_than_two_points_rejected() -> None:

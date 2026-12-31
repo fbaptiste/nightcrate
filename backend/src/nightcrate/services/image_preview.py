@@ -9,7 +9,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import BinaryIO, Literal, NamedTuple
 
 import numpy as np
 from astropy.io import fits
@@ -71,34 +71,28 @@ def _stat_parts(path: Path) -> tuple[str, int, int]:
     return str(real), stat.st_size, stat.st_mtime_ns
 
 
-def _pxiproject_identity(project_dir: Path, image_index: int) -> _SourceIdentity:
+class ProjectIdentity(NamedTuple):
+    manifest_path: str
+    manifest_size: int
+    manifest_mtime_ns: int
+    image_index: int
+    backing_path: str
+    backing_size: int
+    backing_mtime_ns: int
+
+
+def project_identity(project_dir: Path, image_index: int) -> ProjectIdentity:
+    """Identify the manifest, image index and resolved backing file for all image caches."""
     manifest = project_dir / "project.xosm"
     manifest_parts = _stat_parts(manifest)
     try:
-        images, _compression = pxiproject_io._list_project_images_with_compression(project_dir)
-        entry = images[image_index]
-    except IndexError as exc:
-        raise PreviewUnreadable(
-            f"Image index {image_index} out of range (project has {len(images)} images)"
-        ) from exc
-    except (OSError, ValueError, pxiproject_io.PxiProjectError) as exc:
+        backing, _ = pxiproject_io.image_source(project_dir, image_index)
+    except FileNotFoundError as exc:
+        raise PreviewNotFound(str(exc)) from exc
+    except (OSError, ValueError) as exc:
         raise PreviewUnreadable(str(exc)) from exc
 
-    if entry["source"] == "referenced" and entry["file_path"]:
-        try:
-            backing = pxiproject_io.referenced_image_path(entry["file_path"])
-        except pxiproject_io.PxiProjectError as exc:
-            raise PreviewUnreadable(str(exc)) from exc
-    else:
-        data_src = entry.get("data_src")
-        if not data_src:
-            raise PreviewUnreadable(f"No data source for embedded image '{entry['name']}'")
-        data_dir = (project_dir / "project.data").resolve()
-        backing = (data_dir / data_src).resolve()
-        if not backing.is_relative_to(data_dir):
-            raise PreviewUnreadable(f"Invalid data source path: {data_src}")
-    backing_parts = _stat_parts(backing)
-    return _SourceIdentity(("pxiproject", *manifest_parts, image_index, *backing_parts), "full")
+    return ProjectIdentity(*manifest_parts, image_index, *_stat_parts(backing))
 
 
 def _source_identity(path: str) -> _SourceIdentity:
@@ -114,7 +108,8 @@ def _source_identity(path: str) -> _SourceIdentity:
             return _SourceIdentity(("archive", *archive_parts, right), group)
         if not left_path.is_dir():
             raise PreviewNotFound(f"Project not found: {left_path}")
-        return _pxiproject_identity(left_path.resolve(), image_index)
+        parts = project_identity(left_path.resolve(), image_index)
+        return _SourceIdentity(("pxiproject", *parts), "full")
 
     plain_parts = _stat_parts(Path(path))
     try:

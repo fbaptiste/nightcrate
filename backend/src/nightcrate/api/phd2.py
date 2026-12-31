@@ -111,6 +111,8 @@ def _get_cached_parse(key: _CacheKey, loader) -> ParseResponse:
 
 def _parse_and_build_response(source) -> ParseResponse:
     parsed = parse_log(source)
+    if not parsed.sections:
+        raise ValueError("This PHD2 log has no guiding or calibration sections.")
     bundled: list[SectionWithMetrics] = []
     for section in parsed.sections:
         metrics = compute_section_metrics(section)
